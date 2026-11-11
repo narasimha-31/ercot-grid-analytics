@@ -1,26 +1,15 @@
-# only README goes public
 *.md
 !README.md
-
-# secrets
 .env
 *.env
-
-# python
 .venv/
 venv/
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
-
-# raw downloads
 data/raw/
-
-# power bi temp files
 *.pbix.bak
 ~$*
-
-# editor and os
 .vscode/
 .idea/
 .DS_Store
