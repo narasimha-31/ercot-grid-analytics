@@ -1,4 +1,4 @@
-import csv, json, time, urllib.request
+import csv, json, sys, time, urllib.request
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -61,7 +61,13 @@ def pull_weather():
     print("weather", n)
 
 
+JOBS = {
+    "weather": pull_weather,
+    "grid_hourly": lambda: pull_eia("region-data", "respondent", ["period", "type", "type-name", "value", "value-units"], "grid_hourly"),
+    "zone_demand": lambda: pull_eia("region-sub-ba-data", "parent", ["period", "subba", "subba-name", "value", "value-units"], "zone_demand"),
+    "fuel_gen": lambda: pull_eia("fuel-type-data", "respondent", ["period", "fueltype", "type-name", "value", "value-units"], "fuel_gen"),
+}
+
 RAW.mkdir(parents=True, exist_ok=True)
-pull_weather()
-pull_eia("region-data", "respondent", ["period", "type", "type-name", "value", "value-units"], "grid_hourly")
-pull_eia("region-sub-ba-data", "parent", ["period", "subba", "subba-name", "value", "value-units"], "zone_demand")
+for name in sys.argv[1:] or JOBS:
+    JOBS[name]()
