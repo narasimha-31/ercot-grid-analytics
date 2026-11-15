@@ -20,6 +20,7 @@ GROUP BY period;
 GO
 
 ALTER TABLE clean.grid_hourly ALTER COLUMN hour_utc datetime2(0) NOT NULL;
+GO
 ALTER TABLE clean.grid_hourly ADD PRIMARY KEY (hour_utc);
 
 -- timestamps mark the end of the hour, so step back one before taking the day
