@@ -2,7 +2,7 @@ USE ercot;
 GO
 IF SCHEMA_ID('clean') IS NULL EXEC('CREATE SCHEMA clean');
 GO
-DROP TABLE IF EXISTS clean.grid_hourly;
+DROP TABLE IF EXISTS clean.grid_hourly, clean.weather;
 GO
 
 -- one row per hour, the four eia types side by side
@@ -28,4 +28,18 @@ ALTER TABLE clean.grid_hourly ADD
     day_central AS CAST(DATEADD(hour, -1, hour_central) AS date),
     hour_ending AS DATEPART(hour, DATEADD(hour, -1, hour_central)) + 1,
     day_name    AS DATENAME(weekday, DATEADD(hour, -1, hour_central));
+GO
+
+SELECT city,
+       CAST(time + ':00' AS datetime2(0))   AS hour_utc,
+       CAST(temperature_f AS decimal(4, 1)) AS temperature_f,
+       CAST(humidity_pct AS tinyint)        AS humidity_pct
+INTO clean.weather
+FROM raw.weather;
+GO
+
+ALTER TABLE clean.weather ALTER COLUMN city varchar(20) NOT NULL;
+ALTER TABLE clean.weather ALTER COLUMN hour_utc datetime2(0) NOT NULL;
+GO
+ALTER TABLE clean.weather ADD PRIMARY KEY (city, hour_utc);
 GO
