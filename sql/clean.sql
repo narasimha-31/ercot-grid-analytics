@@ -2,7 +2,7 @@ USE ercot;
 GO
 IF SCHEMA_ID('clean') IS NULL EXEC('CREATE SCHEMA clean');
 GO
-DROP TABLE IF EXISTS clean.grid_hourly, clean.weather;
+DROP TABLE IF EXISTS clean.grid_hourly, clean.weather, clean.zone_demand;
 GO
 
 -- one row per hour, the four eia types side by side
@@ -42,4 +42,17 @@ ALTER TABLE clean.weather ALTER COLUMN city varchar(20) NOT NULL;
 ALTER TABLE clean.weather ALTER COLUMN hour_utc datetime2(0) NOT NULL;
 GO
 ALTER TABLE clean.weather ADD PRIMARY KEY (city, hour_utc);
+GO
+
+SELECT CAST(subba AS varchar(4))                               AS zone,
+       CAST(REPLACE(period, 'T', ' ') + ':00' AS datetime2(0)) AS hour_utc,
+       CAST(value AS int)                                      AS demand_mwh
+INTO clean.zone_demand
+FROM raw.zone_demand;
+GO
+
+ALTER TABLE clean.zone_demand ALTER COLUMN zone varchar(4) NOT NULL;
+ALTER TABLE clean.zone_demand ALTER COLUMN hour_utc datetime2(0) NOT NULL;
+GO
+ALTER TABLE clean.zone_demand ADD PRIMARY KEY (zone, hour_utc);
 GO
