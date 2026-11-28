@@ -2,7 +2,7 @@ USE ercot;
 GO
 IF SCHEMA_ID('clean') IS NULL EXEC('CREATE SCHEMA clean');
 GO
-DROP TABLE IF EXISTS clean.grid_hourly, clean.weather, clean.zone_demand;
+DROP TABLE IF EXISTS clean.grid_hourly, clean.weather, clean.zone_demand, clean.fuel_gen;
 GO
 
 -- one row per hour, the four eia types side by side
@@ -55,4 +55,17 @@ ALTER TABLE clean.zone_demand ALTER COLUMN zone varchar(4) NOT NULL;
 ALTER TABLE clean.zone_demand ALTER COLUMN hour_utc datetime2(0) NOT NULL;
 GO
 ALTER TABLE clean.zone_demand ADD PRIMARY KEY (zone, hour_utc);
+GO
+
+SELECT CAST(REPLACE(period, 'T', ' ') + ':00' AS datetime2(0)) AS hour_utc,
+       CAST(fueltype AS varchar(5))                            AS fuel_type,
+       CAST(value AS int)                                      AS generation_mwh
+INTO clean.fuel_gen
+FROM raw.fuel_gen;
+GO
+
+ALTER TABLE clean.fuel_gen ALTER COLUMN hour_utc datetime2(0) NOT NULL;
+ALTER TABLE clean.fuel_gen ALTER COLUMN fuel_type varchar(5) NOT NULL;
+GO
+ALTER TABLE clean.fuel_gen ADD PRIMARY KEY (hour_utc, fuel_type);
 GO
