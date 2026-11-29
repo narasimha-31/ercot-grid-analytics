@@ -57,11 +57,14 @@ GO
 ALTER TABLE clean.zone_demand ADD PRIMARY KEY (zone, hour_utc);
 GO
 
+-- eia put battery charging under UES until 2025-12-15, so fold it back into BAT
 SELECT CAST(REPLACE(period, 'T', ' ') + ':00' AS datetime2(0)) AS hour_utc,
-       CAST(fueltype AS varchar(5))                            AS fuel_type,
-       CAST(value AS int)                                      AS generation_mwh
+       CAST(CASE WHEN fueltype = 'UES' THEN 'BAT' ELSE fueltype END AS varchar(5)) AS fuel_type,
+       SUM(CAST(value AS int)) AS generation_mwh
 INTO clean.fuel_gen
-FROM raw.fuel_gen;
+FROM raw.fuel_gen
+GROUP BY period,
+         CASE WHEN fueltype = 'UES' THEN 'BAT' ELSE fueltype END;
 GO
 
 ALTER TABLE clean.fuel_gen ALTER COLUMN hour_utc datetime2(0) NOT NULL;
