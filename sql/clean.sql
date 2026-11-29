@@ -2,7 +2,7 @@ USE ercot;
 GO
 IF SCHEMA_ID('clean') IS NULL EXEC('CREATE SCHEMA clean');
 GO
-DROP TABLE IF EXISTS clean.grid_hourly, clean.weather, clean.zone_demand, clean.fuel_gen;
+DROP TABLE IF EXISTS clean.grid_hourly, clean.weather, clean.zone_demand, clean.fuel_gen, clean.events;
 GO
 
 -- one row per hour, the four eia types side by side
@@ -68,4 +68,14 @@ ALTER TABLE clean.fuel_gen ALTER COLUMN hour_utc datetime2(0) NOT NULL;
 ALTER TABLE clean.fuel_gen ALTER COLUMN fuel_type varchar(5) NOT NULL;
 GO
 ALTER TABLE clean.fuel_gen ADD PRIMARY KEY (hour_utc, fuel_type);
+GO
+
+-- days when demand was cut or far off normal, left out of training
+CREATE TABLE clean.events (
+    event_name varchar(30) NOT NULL PRIMARY KEY,
+    first_day  date        NOT NULL,
+    last_day   date        NOT NULL
+);
+INSERT INTO clean.events (event_name, first_day, last_day)
+VALUES ('Winter Storm Uri', '2021-02-15', '2021-02-25');
 GO
