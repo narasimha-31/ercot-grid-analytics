@@ -73,6 +73,27 @@ GO
 ALTER TABLE clean.fuel_gen ADD PRIMARY KEY (hour_utc, fuel_type);
 GO
 
+-- on these days eia filed gas as OTH; the hourly total matches, so move it back
+UPDATE n
+SET n.generation_mwh = n.generation_mwh + o.generation_mwh
+FROM clean.fuel_gen    AS n
+JOIN clean.fuel_gen    AS o
+  ON o.hour_utc = n.hour_utc
+ AND o.fuel_type = 'OTH'
+JOIN clean.grid_hourly AS g
+  ON g.hour_utc = n.hour_utc
+WHERE n.fuel_type = 'NG'
+  AND g.day_central IN ('2019-12-18', '2020-01-08', '2020-01-15', '2020-01-22', '2020-03-18');
+
+UPDATE o
+SET o.generation_mwh = 0
+FROM clean.fuel_gen    AS o
+JOIN clean.grid_hourly AS g
+  ON g.hour_utc = o.hour_utc
+WHERE o.fuel_type = 'OTH'
+  AND g.day_central IN ('2019-12-18', '2020-01-08', '2020-01-15', '2020-01-22', '2020-03-18');
+GO
+
 -- days when demand was cut or far off normal, left out of training
 CREATE TABLE clean.events (
     event_name varchar(30) NOT NULL PRIMARY KEY,
