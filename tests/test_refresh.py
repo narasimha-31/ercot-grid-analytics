@@ -48,3 +48,52 @@ def test_connect_gives_up():
 
     with pytest.raises(pyodbc.Error):
         refresh.connect("x", open_connection=fake_open, tries=2, wait_seconds=0)
+
+
+def test_start_from_steps_back_days():
+    assert refresh.start_from("2026-11-11T05", 3) == "2026-11-08T05"
+
+
+def test_fetch_eia_reads_every_page():
+    urls = []
+
+    def fake_get_json(url):
+        urls.append(url)
+        offset = int(url.split("offset=")[1].split("&")[0])
+        size = min(5000, 12000 - offset)
+        rows = []
+        for i in range(size):
+            rows.append({"period": str(offset + i)})
+        return {"response": {"total": "12000", "data": rows}}
+
+    rows = refresh.fetch_eia("region-data", "respondent", "2026-11-08T05", "k", fake_get_json)
+    assert len(rows) == 12000
+    assert len(urls) == 3
+    assert "offset=10000" in urls[2]
+
+
+def test_to_values_keeps_field_order():
+    rows = [{"b": "2", "a": "1", "c": "3"}]
+    assert refresh.to_values(rows, ["a", "b"]) == [("1", "2")]
+
+
+def fake_weather(times, temps, hums):
+    def get_json(url):
+        return {"hourly": {"time": times, "temperature_2m": temps, "relative_humidity_2m": hums}}
+    return get_json
+
+
+def test_weather_keeps_only_past_hours():
+    from datetime import datetime
+    get_json = fake_weather(
+        ["2026-12-13T10:00", "2026-12-13T11:00", "2026-12-13T12:00"], [50.0, 51.0, 52.0], [70, 71, 72]
+    )
+    rows = refresh.fetch_weather("Houston", 29.76, -95.37, "2026-12-10", datetime(2026, 12, 13, 11, 30), get_json)
+    assert rows == [("Houston", "2026-12-13T10:00", "50.0", "70")]
+
+
+def test_weather_values_are_text():
+    from datetime import datetime
+    get_json = fake_weather(["2026-12-13T10:00"], [55.3], [None])
+    rows = refresh.fetch_weather("Austin", 30.27, -97.74, "2026-12-10", datetime(2026, 12, 13, 15, 0), get_json)
+    assert rows == [("Austin", "2026-12-13T10:00", "55.3", None)]
