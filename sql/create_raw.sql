@@ -1,7 +1,3 @@
-IF DB_ID('ercot') IS NULL CREATE DATABASE ercot;
-GO
-USE ercot;
-GO
 IF SCHEMA_ID('raw') IS NULL EXEC('CREATE SCHEMA raw');
 GO
 -- raw keeps everything as text, typing happens in the clean step

@@ -97,3 +97,17 @@ def test_weather_values_are_text():
     get_json = fake_weather(["2026-12-13T10:00"], [55.3], [None])
     rows = refresh.fetch_weather("Austin", 30.27, -97.74, "2026-12-10", datetime(2026, 12, 13, 15, 0), get_json)
     assert rows == [("Austin", "2026-12-13T10:00", "55.3", None)]
+
+
+def test_split_batches_on_go_lines():
+    text = "SELECT 1;\nGO\nSELECT 2;\n  go  \nSELECT 3;"
+    assert refresh.split_batches(text) == ["SELECT 1;", "SELECT 2;", "SELECT 3;"]
+
+
+def test_split_batches_ignores_go_inside_words():
+    text = "SELECT 'GOAL' AS go_name;\nGO"
+    assert refresh.split_batches(text) == ["SELECT 'GOAL' AS go_name;"]
+
+
+def test_split_batches_drops_empty():
+    assert refresh.split_batches("GO\n\nGO\nSELECT 1;\nGO\n") == ["SELECT 1;"]

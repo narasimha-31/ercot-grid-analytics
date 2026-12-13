@@ -1,5 +1,3 @@
-USE ercot;
-GO
 IF SCHEMA_ID('clean') IS NULL EXEC('CREATE SCHEMA clean');
 GO
 DROP TABLE IF EXISTS clean.grid_hourly, clean.weather, clean.zone_demand, clean.fuel_gen, clean.events;

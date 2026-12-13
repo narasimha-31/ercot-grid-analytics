@@ -153,6 +153,31 @@ def fetch_weather(city, lat, lon, start_day, now_utc, get_json):
     return rows
 
 
+def split_batches(text):
+    batches = []
+    current = []
+    for line in text.splitlines():
+        if line.strip().upper() == "GO":
+            batches.append("\n".join(current).strip())
+            current = []
+        else:
+            current.append(line)
+    batches.append("\n".join(current).strip())
+    result = []
+    for batch in batches:
+        if batch != "":
+            result.append(batch)
+    return result
+
+
+def run_sql_file(cursor, path):
+    text = open(path, encoding="utf-8").read()
+    for batch in split_batches(text):
+        cursor.execute(batch)
+        while cursor.nextset():
+            pass
+
+
 def main():
     settings = read_settings(".env")
     conn = connect(connection_string(settings))
