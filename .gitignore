@@ -14,3 +14,5 @@ data/raw/
 .idea/
 .DS_Store
 Thumbs.db
+.superpowers/
+.pytest_cache/
