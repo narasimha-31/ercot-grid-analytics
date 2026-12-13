@@ -2,7 +2,7 @@ import json
 import os
 import time
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pyodbc
 
@@ -223,11 +223,90 @@ def upsert(cursor, table, keys, columns, values):
     return rows_new, rows_changed
 
 
+def slowest_latest(cursor, table, group_column, time_column):
+    sql = "SELECT MIN(latest) FROM (SELECT " + group_column + ", MAX(" + time_column + ") AS latest"
+    sql += " FROM raw." + table + " GROUP BY " + group_column + ") AS t"
+    return cursor.execute(sql).fetchone()[0]
+
+
+def refresh_eia(cursor, source, key):
+    latest = slowest_latest(cursor, source["table"], source["keys"][1], "period")
+    start = start_from(latest, 3)
+    rows = fetch_eia(source["route"], source["facet"], start, key, get_json)
+    values = to_values(rows, source["fields"])
+    rows_new, rows_changed = upsert(cursor, source["table"], source["keys"], source["columns"], values)
+    return len(values), rows_new, rows_changed
+
+
+def refresh_weather(cursor, now_utc):
+    latest = slowest_latest(cursor, "weather", "city", "time")
+    start_day = start_from(latest[:13], 3)[:10]
+    values = []
+    for city, lat, lon in CITIES:
+        values.extend(fetch_weather(city, lat, lon, start_day, now_utc, get_json))
+    columns = ["city", "time", "temperature_f", "humidity_pct"]
+    rows_new, rows_changed = upsert(cursor, "weather", ["city", "time"], columns, values)
+    return len(values), rows_new, rows_changed
+
+
+def count_missing_hours(cursor):
+    sql = "SELECT DATEDIFF(hour, MIN(hour_utc), MAX(hour_utc)) + 1 - COUNT(*) FROM clean.grid_hourly"
+    sql += " WHERE hour_utc >= DATEADD(day, -30, (SELECT MAX(hour_utc) FROM clean.grid_hourly))"
+    return cursor.execute(sql).fetchone()[0]
+
+
 def main():
     settings = read_settings(".env")
+    key = settings["EIA_API_KEY"]
     conn = connect(connection_string(settings))
-    print(conn.execute("SELECT DB_NAME()").fetchone()[0])
-    return 0
+    cursor = conn.cursor()
+
+    run_sql_file(cursor, "sql/ops.sql")
+    conn.commit()
+    run_id = cursor.execute(
+        "INSERT INTO ops.run_log (started_utc, status) OUTPUT INSERTED.run_id VALUES (SYSUTCDATETIME(), 'running')"
+    ).fetchone()[0]
+    conn.commit()
+
+    try:
+        results = []
+        for source in SOURCES:
+            downloaded, rows_new, rows_changed = refresh_eia(cursor, source, key)
+            results.append((source["table"], downloaded, rows_new, rows_changed))
+            print(source["table"], "downloaded", downloaded, "new", rows_new, "changed", rows_changed)
+
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        downloaded, rows_new, rows_changed = refresh_weather(cursor, now_utc)
+        results.append(("weather", downloaded, rows_new, rows_changed))
+        print("weather downloaded", downloaded, "new", rows_new, "changed", rows_changed)
+
+        run_sql_file(cursor, "sql/clean.sql")
+        run_sql_file(cursor, "sql/checks.sql")
+        missing_hours = count_missing_hours(cursor)
+
+        for table, downloaded, rows_new, rows_changed in results:
+            cursor.execute(
+                "INSERT INTO ops.run_log (started_utc, finished_utc, status, source, rows_downloaded, rows_new, rows_changed)"
+                " SELECT started_utc, SYSUTCDATETIME(), 'ok', ?, ?, ?, ? FROM ops.run_log WHERE run_id = ?",
+                table, downloaded, rows_new, rows_changed, run_id,
+            )
+        cursor.execute(
+            "UPDATE ops.run_log SET finished_utc = SYSUTCDATETIME(), status = 'ok', missing_hours = ? WHERE run_id = ?",
+            missing_hours, run_id,
+        )
+        conn.commit()
+        print("ok, missing hours in last 30 days:", missing_hours)
+        return 0
+    except Exception as error:
+        conn.rollback()
+        message = str(error).replace(key, "***")[:1000]
+        cursor.execute(
+            "UPDATE ops.run_log SET finished_utc = SYSUTCDATETIME(), status = 'failed', message = ? WHERE run_id = ?",
+            message, run_id,
+        )
+        conn.commit()
+        print("failed:", message)
+        return 1
 
 
 if __name__ == "__main__":
