@@ -178,6 +178,51 @@ def run_sql_file(cursor, path):
             pass
 
 
+def upsert(cursor, table, keys, columns, values):
+    raw_table = "raw." + table
+    stage_table = "raw." + table + "_stage"
+    cursor.execute("DELETE FROM " + stage_table)
+    if len(values) > 0:
+        slots = ", ".join(["?"] * len(columns))
+        cursor.fast_executemany = True
+        cursor.executemany(
+            "INSERT INTO " + stage_table + " (" + ", ".join(columns) + ") VALUES (" + slots + ")",
+            values,
+        )
+
+    key_matches = []
+    for key in keys:
+        key_matches.append("s." + key + " = r." + key)
+    join_on = " AND ".join(key_matches)
+
+    other_columns = []
+    for column in columns:
+        if column not in keys:
+            other_columns.append(column)
+
+    set_parts = []
+    differ_parts = []
+    for column in other_columns:
+        set_parts.append("r." + column + " = s." + column)
+        differ_parts.append("r." + column + " <> s." + column)
+        differ_parts.append("(r." + column + " IS NULL AND s." + column + " IS NOT NULL)")
+        differ_parts.append("(r." + column + " IS NOT NULL AND s." + column + " IS NULL)")
+
+    update_sql = "UPDATE r SET " + ", ".join(set_parts)
+    update_sql += " FROM " + raw_table + " AS r JOIN " + stage_table + " AS s ON " + join_on
+    update_sql += " WHERE " + " OR ".join(differ_parts)
+    cursor.execute(update_sql)
+    rows_changed = cursor.rowcount
+
+    insert_sql = "INSERT INTO " + raw_table + " (" + ", ".join(columns) + ")"
+    insert_sql += " SELECT s." + ", s.".join(columns) + " FROM " + stage_table + " AS s"
+    insert_sql += " WHERE NOT EXISTS (SELECT 1 FROM " + raw_table + " AS r WHERE " + join_on + ")"
+    cursor.execute(insert_sql)
+    rows_new = cursor.rowcount
+
+    return rows_new, rows_changed
+
+
 def main():
     settings = read_settings(".env")
     conn = connect(connection_string(settings))
