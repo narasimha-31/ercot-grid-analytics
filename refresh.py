@@ -223,36 +223,60 @@ def upsert(cursor, table, keys, columns, values):
     return rows_new, rows_changed
 
 
-def slowest_latest(cursor, table, group_column, time_column):
-    sql = "SELECT MIN(latest) FROM (SELECT " + group_column + ", MAX(" + time_column + ") AS latest"
-    sql += " FROM raw." + table + " GROUP BY " + group_column + ") AS t"
-    return cursor.execute(sql).fetchone()[0]
+def latest_per_group(cursor, table, group_column, time_column):
+    sql = "WITH latest_per_type AS ("
+    sql += " SELECT " + group_column + " AS name,"
+    sql += " CAST(REPLACE(MAX(" + time_column + "), 'T', ' ') + ':00' AS datetime2(0)) AS latest"
+    sql += " FROM raw." + table + " GROUP BY " + group_column + ")"
+    sql += " SELECT name, latest,"
+    sql += " DATEDIFF(day, latest, (SELECT MAX(latest) FROM latest_per_type)) AS days_behind"
+    sql += " FROM latest_per_type"
+    return cursor.execute(sql).fetchall()
+
+
+def pick_start(rows, max_days_behind):
+    slowest = None
+    ignored = []
+    for name, latest, days_behind in rows:
+        if days_behind > max_days_behind:
+            ignored.append(name + " (" + str(days_behind) + " days behind)")
+        elif slowest is None or latest < slowest:
+            slowest = latest
+    return slowest.strftime("%Y-%m-%dT%H"), ignored
 
 
 def refresh_eia(cursor, source, key):
-    latest = slowest_latest(cursor, source["table"], source["keys"][1], "period")
+    rows = latest_per_group(cursor, source["table"], source["keys"][1], "period")
+    latest, ignored = pick_start(rows, 30)
     start = start_from(latest, 3)
-    rows = fetch_eia(source["route"], source["facet"], start, key, get_json)
-    values = to_values(rows, source["fields"])
+    eia_rows = fetch_eia(source["route"], source["facet"], start, key, get_json)
+    values = to_values(eia_rows, source["fields"])
     rows_new, rows_changed = upsert(cursor, source["table"], source["keys"], source["columns"], values)
-    return len(values), rows_new, rows_changed
+    return len(values), rows_new, rows_changed, ignored
 
 
 def refresh_weather(cursor, now_utc):
-    latest = slowest_latest(cursor, "weather", "city", "time")
-    start_day = start_from(latest[:13], 3)[:10]
+    rows = latest_per_group(cursor, "weather", "city", "time")
+    latest, ignored = pick_start(rows, 30)
+    start_day = start_from(latest, 3)[:10]
     values = []
     for city, lat, lon in CITIES:
         values.extend(fetch_weather(city, lat, lon, start_day, now_utc, get_json))
     columns = ["city", "time", "temperature_f", "humidity_pct"]
     rows_new, rows_changed = upsert(cursor, "weather", ["city", "time"], columns, values)
-    return len(values), rows_new, rows_changed
+    return len(values), rows_new, rows_changed, ignored
 
 
 def count_missing_hours(cursor):
     sql = "SELECT DATEDIFF(hour, MIN(hour_utc), MAX(hour_utc)) + 1 - COUNT(*) FROM clean.grid_hourly"
     sql += " WHERE hour_utc >= DATEADD(day, -30, (SELECT MAX(hour_utc) FROM clean.grid_hourly))"
     return cursor.execute(sql).fetchone()[0]
+
+
+def close_dead_runs(cursor):
+    sql = "UPDATE ops.run_log SET status = 'dead_run', finished_utc = SYSUTCDATETIME(), message = 'a dead run'"
+    sql += " WHERE finished_utc IS NULL AND started_utc < DATEADD(hour, -1, SYSUTCDATETIME())"
+    return cursor.execute(sql).rowcount
 
 
 def main():
@@ -262,7 +286,10 @@ def main():
     cursor = conn.cursor()
 
     run_sql_file(cursor, "sql/ops.sql")
+    dead = close_dead_runs(cursor)
     conn.commit()
+    if dead > 0:
+        print("closed", dead, "dead runs")
     run_id = cursor.execute(
         "INSERT INTO ops.run_log (started_utc, status) OUTPUT INSERTED.run_id VALUES (SYSUTCDATETIME(), 'running')"
     ).fetchone()[0]
@@ -271,24 +298,27 @@ def main():
     try:
         results = []
         for source in SOURCES:
-            downloaded, rows_new, rows_changed = refresh_eia(cursor, source, key)
-            results.append((source["table"], downloaded, rows_new, rows_changed))
-            print(source["table"], "downloaded", downloaded, "new", rows_new, "changed", rows_changed)
+            downloaded, rows_new, rows_changed, ignored = refresh_eia(cursor, source, key)
+            results.append((source["table"], downloaded, rows_new, rows_changed, ignored))
+            print(source["table"], "downloaded", downloaded, "new", rows_new, "changed", rows_changed, "ignored", ignored)
 
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-        downloaded, rows_new, rows_changed = refresh_weather(cursor, now_utc)
-        results.append(("weather", downloaded, rows_new, rows_changed))
-        print("weather downloaded", downloaded, "new", rows_new, "changed", rows_changed)
+        downloaded, rows_new, rows_changed, ignored = refresh_weather(cursor, now_utc)
+        results.append(("weather", downloaded, rows_new, rows_changed, ignored))
+        print("weather downloaded", downloaded, "new", rows_new, "changed", rows_changed, "ignored", ignored)
 
         run_sql_file(cursor, "sql/clean.sql")
         run_sql_file(cursor, "sql/checks.sql")
         missing_hours = count_missing_hours(cursor)
 
-        for table, downloaded, rows_new, rows_changed in results:
+        for table, downloaded, rows_new, rows_changed, ignored in results:
+            message = None
+            if len(ignored) > 0:
+                message = "ignored " + ", ".join(ignored)
             cursor.execute(
-                "INSERT INTO ops.run_log (started_utc, finished_utc, status, source, rows_downloaded, rows_new, rows_changed)"
-                " SELECT started_utc, SYSUTCDATETIME(), 'ok', ?, ?, ?, ? FROM ops.run_log WHERE run_id = ?",
-                table, downloaded, rows_new, rows_changed, run_id,
+                "INSERT INTO ops.run_log (started_utc, finished_utc, status, source, rows_downloaded, rows_new, rows_changed, message)"
+                " SELECT started_utc, SYSUTCDATETIME(), 'ok', ?, ?, ?, ?, ? FROM ops.run_log WHERE run_id = ?",
+                table, downloaded, rows_new, rows_changed, message, run_id,
             )
         cursor.execute(
             "UPDATE ops.run_log SET finished_utc = SYSUTCDATETIME(), status = 'ok', missing_hours = ? WHERE run_id = ?",
