@@ -111,3 +111,23 @@ def test_split_batches_ignores_go_inside_words():
 
 def test_split_batches_drops_empty():
     assert refresh.split_batches("GO\n\nGO\nSELECT 1;\nGO\n") == ["SELECT 1;"]
+
+
+def test_pick_start_ignores_dead_types():
+    from datetime import datetime
+    rows = [
+        ("UES", datetime(2025, 12, 15, 6), 363),
+        ("NG", datetime(2026, 12, 12, 5), 1),
+        ("SUN", datetime(2026, 12, 13, 5), 0),
+    ]
+    start, ignored = refresh.pick_start(rows, 30)
+    assert start == "2026-12-12T05"
+    assert ignored == ["UES (363 days behind)"]
+
+
+def test_pick_start_keeps_types_up_to_the_limit():
+    from datetime import datetime
+    rows = [("D", datetime(2026, 11, 13, 5), 30), ("DF", datetime(2026, 12, 13, 5), 0)]
+    start, ignored = refresh.pick_start(rows, 30)
+    assert start == "2026-11-13T05"
+    assert ignored == []
