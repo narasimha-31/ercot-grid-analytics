@@ -273,6 +273,12 @@ def count_missing_hours(cursor):
     return cursor.execute(sql).fetchone()[0]
 
 
+def close_dead_runs(cursor):
+    sql = "UPDATE ops.run_log SET status = 'dead_run', finished_utc = SYSUTCDATETIME(), message = 'a dead run'"
+    sql += " WHERE finished_utc IS NULL AND started_utc < DATEADD(hour, -1, SYSUTCDATETIME())"
+    return cursor.execute(sql).rowcount
+
+
 def main():
     settings = read_settings(".env")
     key = settings["EIA_API_KEY"]
@@ -280,7 +286,10 @@ def main():
     cursor = conn.cursor()
 
     run_sql_file(cursor, "sql/ops.sql")
+    dead = close_dead_runs(cursor)
     conn.commit()
+    if dead > 0:
+        print("closed", dead, "dead runs")
     run_id = cursor.execute(
         "INSERT INTO ops.run_log (started_utc, status) OUTPUT INSERTED.run_id VALUES (SYSUTCDATETIME(), 'running')"
     ).fetchone()[0]
