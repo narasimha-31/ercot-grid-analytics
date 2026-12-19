@@ -4,7 +4,8 @@ import time
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 
-import pyodbc
+import psycopg
+from psycopg.conninfo import make_conninfo
 
 SETTING_NAMES = ["EIA_API_KEY", "DB_SERVER", "DB_NAME", "DB_USER", "DB_PASSWORD"]
 EIA_URL = "https://api.eia.gov/v2/electricity/rto/"
@@ -59,23 +60,23 @@ def read_settings(path):
 
 
 def connection_string(settings):
-    server = settings.get("DB_SERVER", "localhost")
-    database = settings.get("DB_NAME", "ercot")
-    text = "DRIVER={ODBC Driver 18 for SQL Server};"
-    text += "SERVER=" + server + ";DATABASE=" + database + ";"
-    if settings.get("DB_USER"):
-        text += "UID=" + settings["DB_USER"] + ";PWD=" + settings["DB_PASSWORD"] + ";"
-        text += "Encrypt=yes;TrustServerCertificate=no;"
-    else:
-        text += "Trusted_Connection=yes;TrustServerCertificate=yes;"
-    return text
+    return make_conninfo(
+        host=settings["DB_SERVER"],
+        port=5432,
+        dbname=settings.get("DB_NAME", "ercot"),
+        user=settings["DB_USER"],
+        password=settings["DB_PASSWORD"],
+        sslmode="verify-full",
+        sslrootcert="rds-ca.pem",
+        connect_timeout=60,
+    )
 
 
-def connect(text, open_connection=pyodbc.connect, tries=4, wait_seconds=20):
+def connect(text, open_connection=psycopg.connect, tries=4, wait_seconds=20):
     for attempt in range(1, tries + 1):
         try:
-            return open_connection(text, timeout=60)
-        except pyodbc.Error:
+            return open_connection(text)
+        except psycopg.OperationalError:
             if attempt == tries:
                 raise
             time.sleep(wait_seconds)
@@ -153,29 +154,8 @@ def fetch_weather(city, lat, lon, start_day, now_utc, get_json):
     return rows
 
 
-def split_batches(text):
-    batches = []
-    current = []
-    for line in text.splitlines():
-        if line.strip().upper() == "GO":
-            batches.append("\n".join(current).strip())
-            current = []
-        else:
-            current.append(line)
-    batches.append("\n".join(current).strip())
-    result = []
-    for batch in batches:
-        if batch != "":
-            result.append(batch)
-    return result
-
-
 def run_sql_file(cursor, path):
-    text = open(path, encoding="utf-8").read()
-    for batch in split_batches(text):
-        cursor.execute(batch)
-        while cursor.nextset():
-            pass
+    cursor.execute(open(path, encoding="utf-8").read())
 
 
 def upsert(cursor, table, keys, columns, values):
@@ -183,8 +163,7 @@ def upsert(cursor, table, keys, columns, values):
     stage_table = "raw." + table + "_stage"
     cursor.execute("DELETE FROM " + stage_table)
     if len(values) > 0:
-        slots = ", ".join(["?"] * len(columns))
-        cursor.fast_executemany = True
+        slots = ", ".join(["%s"] * len(columns))
         cursor.executemany(
             "INSERT INTO " + stage_table + " (" + ", ".join(columns) + ") VALUES (" + slots + ")",
             values,
@@ -203,14 +182,12 @@ def upsert(cursor, table, keys, columns, values):
     set_parts = []
     differ_parts = []
     for column in other_columns:
-        set_parts.append("r." + column + " = s." + column)
-        differ_parts.append("r." + column + " <> s." + column)
-        differ_parts.append("(r." + column + " IS NULL AND s." + column + " IS NOT NULL)")
-        differ_parts.append("(r." + column + " IS NOT NULL AND s." + column + " IS NULL)")
+        set_parts.append(column + " = s." + column)
+        differ_parts.append("r." + column + " IS DISTINCT FROM s." + column)
 
-    update_sql = "UPDATE r SET " + ", ".join(set_parts)
-    update_sql += " FROM " + raw_table + " AS r JOIN " + stage_table + " AS s ON " + join_on
-    update_sql += " WHERE " + " OR ".join(differ_parts)
+    update_sql = "UPDATE " + raw_table + " AS r SET " + ", ".join(set_parts)
+    update_sql += " FROM " + stage_table + " AS s"
+    update_sql += " WHERE " + join_on + " AND (" + " OR ".join(differ_parts) + ")"
     cursor.execute(update_sql)
     rows_changed = cursor.rowcount
 
@@ -226,10 +203,10 @@ def upsert(cursor, table, keys, columns, values):
 def latest_per_group(cursor, table, group_column, time_column):
     sql = "WITH latest_per_type AS ("
     sql += " SELECT " + group_column + " AS name,"
-    sql += " CAST(REPLACE(MAX(" + time_column + "), 'T', ' ') + ':00' AS datetime2(0)) AS latest"
+    sql += " (replace(left(MAX(" + time_column + "), 13), 'T', ' ') || ':00')::timestamp(0) AS latest"
     sql += " FROM raw." + table + " GROUP BY " + group_column + ")"
     sql += " SELECT name, latest,"
-    sql += " DATEDIFF(day, latest, (SELECT MAX(latest) FROM latest_per_type)) AS days_behind"
+    sql += " (SELECT MAX(latest) FROM latest_per_type)::date - latest::date AS days_behind"
     sql += " FROM latest_per_type"
     return cursor.execute(sql).fetchall()
 
@@ -268,14 +245,15 @@ def refresh_weather(cursor, now_utc):
 
 
 def count_missing_hours(cursor):
-    sql = "SELECT DATEDIFF(hour, MIN(hour_utc), MAX(hour_utc)) + 1 - COUNT(*) FROM clean.grid_hourly"
-    sql += " WHERE hour_utc >= DATEADD(day, -30, (SELECT MAX(hour_utc) FROM clean.grid_hourly))"
+    sql = "SELECT EXTRACT(epoch FROM MAX(hour_utc) - MIN(hour_utc))::int / 3600 + 1 - COUNT(*)"
+    sql += " FROM clean.grid_hourly"
+    sql += " WHERE hour_utc >= (SELECT MAX(hour_utc) FROM clean.grid_hourly) - interval '30 days'"
     return cursor.execute(sql).fetchone()[0]
 
 
 def close_dead_runs(cursor):
-    sql = "UPDATE ops.run_log SET status = 'dead_run', finished_utc = SYSUTCDATETIME(), message = 'a dead run'"
-    sql += " WHERE finished_utc IS NULL AND started_utc < DATEADD(hour, -1, SYSUTCDATETIME())"
+    sql = "UPDATE ops.run_log SET status = 'dead_run', finished_utc = now() AT TIME ZONE 'utc', message = 'a dead run'"
+    sql += " WHERE finished_utc IS NULL AND started_utc < now() AT TIME ZONE 'utc' - interval '1 hour'"
     return cursor.execute(sql).rowcount
 
 
@@ -291,7 +269,7 @@ def main():
     if dead > 0:
         print("closed", dead, "dead runs")
     run_id = cursor.execute(
-        "INSERT INTO ops.run_log (started_utc, status) OUTPUT INSERTED.run_id VALUES (SYSUTCDATETIME(), 'running')"
+        "INSERT INTO ops.run_log (started_utc, status) VALUES (now() AT TIME ZONE 'utc', 'running') RETURNING run_id"
     ).fetchone()[0]
     conn.commit()
 
@@ -317,12 +295,12 @@ def main():
                 message = "ignored " + ", ".join(ignored)
             cursor.execute(
                 "INSERT INTO ops.run_log (started_utc, finished_utc, status, source, rows_downloaded, rows_new, rows_changed, message)"
-                " SELECT started_utc, SYSUTCDATETIME(), 'ok', ?, ?, ?, ?, ? FROM ops.run_log WHERE run_id = ?",
-                table, downloaded, rows_new, rows_changed, message, run_id,
+                " SELECT started_utc, now() AT TIME ZONE 'utc', 'ok', %s, %s, %s, %s, %s FROM ops.run_log WHERE run_id = %s",
+                (table, downloaded, rows_new, rows_changed, message, run_id),
             )
         cursor.execute(
-            "UPDATE ops.run_log SET finished_utc = SYSUTCDATETIME(), status = 'ok', missing_hours = ? WHERE run_id = ?",
-            missing_hours, run_id,
+            "UPDATE ops.run_log SET finished_utc = now() AT TIME ZONE 'utc', status = 'ok', missing_hours = %s WHERE run_id = %s",
+            (missing_hours, run_id),
         )
         conn.commit()
         print("ok, missing hours in last 30 days:", missing_hours)
@@ -331,8 +309,8 @@ def main():
         conn.rollback()
         message = str(error).replace(key, "***")[:1000]
         cursor.execute(
-            "UPDATE ops.run_log SET finished_utc = SYSUTCDATETIME(), status = 'failed', message = ? WHERE run_id = ?",
-            message, run_id,
+            "UPDATE ops.run_log SET finished_utc = now() AT TIME ZONE 'utc', status = 'failed', message = %s WHERE run_id = %s",
+            (message, run_id),
         )
         conn.commit()
         print("failed:", message)

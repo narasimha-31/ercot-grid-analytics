@@ -1,4 +1,4 @@
-import pyodbc
+import psycopg
 import pytest
 
 import refresh
@@ -14,28 +14,26 @@ def test_read_settings_file_and_environment(tmp_path, monkeypatch):
     assert settings["DB_NAME"] == "other"
 
 
-def test_connection_string_local():
-    text = refresh.connection_string({})
-    assert "Trusted_Connection=yes" in text
-    assert "SERVER=localhost" in text
-    assert "DATABASE=ercot" in text
-
-
-def test_connection_string_azure():
+def test_connection_string_checks_the_certificate():
     text = refresh.connection_string({"DB_SERVER": "s", "DB_USER": "u", "DB_PASSWORD": "p"})
-    assert "UID=u" in text
-    assert "PWD=p" in text
-    assert "Encrypt=yes" in text
-    assert "Trusted_Connection" not in text
+    assert "host=s" in text
+    assert "dbname=ercot" in text
+    assert "sslmode=verify-full" in text
+    assert "sslrootcert=rds-ca.pem" in text
+
+
+def test_connection_string_quotes_odd_passwords():
+    text = refresh.connection_string({"DB_SERVER": "s", "DB_USER": "u", "DB_PASSWORD": "a b;c"})
+    assert "password='a b;c'" in text
 
 
 def test_connect_retries_then_succeeds():
     calls = []
 
-    def fake_open(text, timeout):
+    def fake_open(text):
         calls.append(text)
         if len(calls) < 3:
-            raise pyodbc.Error("paused")
+            raise psycopg.OperationalError("waking up")
         return "conn"
 
     assert refresh.connect("x", open_connection=fake_open, wait_seconds=0) == "conn"
@@ -43,10 +41,10 @@ def test_connect_retries_then_succeeds():
 
 
 def test_connect_gives_up():
-    def fake_open(text, timeout):
-        raise pyodbc.Error("down")
+    def fake_open(text):
+        raise psycopg.OperationalError("down")
 
-    with pytest.raises(pyodbc.Error):
+    with pytest.raises(psycopg.OperationalError):
         refresh.connect("x", open_connection=fake_open, tries=2, wait_seconds=0)
 
 
@@ -97,20 +95,6 @@ def test_weather_values_are_text():
     get_json = fake_weather(["2026-12-13T10:00"], [55.3], [None])
     rows = refresh.fetch_weather("Austin", 30.27, -97.74, "2026-12-10", datetime(2026, 12, 13, 15, 0), get_json)
     assert rows == [("Austin", "2026-12-13T10:00", "55.3", None)]
-
-
-def test_split_batches_on_go_lines():
-    text = "SELECT 1;\nGO\nSELECT 2;\n  go  \nSELECT 3;"
-    assert refresh.split_batches(text) == ["SELECT 1;", "SELECT 2;", "SELECT 3;"]
-
-
-def test_split_batches_ignores_go_inside_words():
-    text = "SELECT 'GOAL' AS go_name;\nGO"
-    assert refresh.split_batches(text) == ["SELECT 'GOAL' AS go_name;"]
-
-
-def test_split_batches_drops_empty():
-    assert refresh.split_batches("GO\n\nGO\nSELECT 1;\nGO\n") == ["SELECT 1;"]
 
 
 def test_pick_start_ignores_dead_types():
