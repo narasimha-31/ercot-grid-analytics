@@ -1,0 +1,2 @@
+sql/*.sql linguist-language=PLpgSQL
+sql/sqlserver/*.sql linguist-language=TSQL
