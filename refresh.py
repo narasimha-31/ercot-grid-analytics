@@ -7,7 +7,9 @@ from datetime import date, datetime, timedelta, timezone
 import psycopg
 from psycopg.conninfo import make_conninfo
 
-SETTING_NAMES = ["EIA_API_KEY", "DB_SERVER", "DB_NAME", "DB_USER", "DB_PASSWORD"]
+import esr
+
+SETTING_NAMES = ["EIA_API_KEY", "DB_SERVER", "DB_NAME", "DB_USER", "DB_PASSWORD", "ERCOT_USERNAME", "ERCOT_PASSWORD", "ERCOT_KEY"]
 EIA_URL = "https://api.eia.gov/v2/electricity/rto/"
 
 CITIES = [
@@ -251,6 +253,12 @@ def count_missing_hours(cursor):
     return cursor.execute(sql).fetchone()[0]
 
 
+def ignored_message(ignored):
+    if len(ignored) == 0:
+        return None
+    return "ignored " + ", ".join(ignored)
+
+
 def close_dead_runs(cursor):
     sql = "UPDATE ops.run_log SET status = 'dead_run', finished_utc = now() AT TIME ZONE 'utc', message = 'a dead run'"
     sql += " WHERE finished_utc IS NULL AND started_utc < now() AT TIME ZONE 'utc' - interval '1 hour'"
@@ -277,26 +285,40 @@ def main():
         results = []
         for source in SOURCES:
             downloaded, rows_new, rows_changed, ignored = refresh_eia(cursor, source, key)
-            results.append((source["table"], downloaded, rows_new, rows_changed, ignored))
+            results.append((source["table"], downloaded, rows_new, rows_changed, ignored_message(ignored)))
             print(source["table"], "downloaded", downloaded, "new", rows_new, "changed", rows_changed, "ignored", ignored)
 
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
         downloaded, rows_new, rows_changed, ignored = refresh_weather(cursor, now_utc)
-        results.append(("weather", downloaded, rows_new, rows_changed, ignored))
+        results.append(("weather", downloaded, rows_new, rows_changed, ignored_message(ignored)))
         print("weather downloaded", downloaded, "new", rows_new, "changed", rows_changed, "ignored", ignored)
+
+        battery_error = None
+        if settings.get("ERCOT_KEY"):
+            try:
+                with conn.transaction():
+                    reports, days_new, days_changed, warnings = esr.refresh_esr(cursor, settings)
+                results.append(("esr", reports, days_new, days_changed, "; ".join(warnings)[:1000] or None))
+                print("esr reports", reports, "new", days_new, "changed", days_changed, "warnings", warnings)
+            except Exception as error:
+                battery_error = str(error)[:1000]
+                print("esr failed:", battery_error)
 
         run_sql_file(cursor, "sql/clean.sql")
         run_sql_file(cursor, "sql/checks.sql")
         missing_hours = count_missing_hours(cursor)
 
-        for table, downloaded, rows_new, rows_changed, ignored in results:
-            message = None
-            if len(ignored) > 0:
-                message = "ignored " + ", ".join(ignored)
+        for table, downloaded, rows_new, rows_changed, message in results:
             cursor.execute(
                 "INSERT INTO ops.run_log (started_utc, finished_utc, status, source, rows_downloaded, rows_new, rows_changed, message)"
                 " SELECT started_utc, now() AT TIME ZONE 'utc', 'ok', %s, %s, %s, %s, %s FROM ops.run_log WHERE run_id = %s",
                 (table, downloaded, rows_new, rows_changed, message, run_id),
+            )
+        if battery_error:
+            cursor.execute(
+                "INSERT INTO ops.run_log (started_utc, finished_utc, status, source, message)"
+                " SELECT started_utc, now() AT TIME ZONE 'utc', 'failed', 'esr', %s FROM ops.run_log WHERE run_id = %s",
+                (battery_error, run_id),
             )
         cursor.execute(
             "UPDATE ops.run_log SET finished_utc = now() AT TIME ZONE 'utc', status = 'ok', missing_hours = %s WHERE run_id = %s",

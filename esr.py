@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import re
@@ -140,31 +141,77 @@ def read_report(path):
     }
 
 
-CREATE_TABLES = """
-CREATE SCHEMA IF NOT EXISTS raw;
-CREATE TABLE IF NOT EXISTS raw.esr_daily (
-    day                    date PRIMARY KEY,
-    installed_discharge_mw int,
-    total_discharge_mw     int,
-    installed_charge_mw    int,
-    total_charge_mw        int,
-    peak_load_mw           int,
-    peak_hour              smallint,
-    discharge_at_peak_mw   int,
-    charge_at_peak_mw      int,
-    doc_id                 bigint
-);
-CREATE TABLE IF NOT EXISTS raw.esr_hourly (
-    day           date,
-    hour_ending   smallint,
-    discharge_pct numeric(4,1),
-    charge_pct    numeric(4,1),
-    PRIMARY KEY (day, hour_ending)
-);
-"""
-
 DAILY_COLUMNS = ["day", "installed_discharge_mw", "total_discharge_mw", "installed_charge_mw", "total_charge_mw",
                  "peak_load_mw", "peak_hour", "discharge_at_peak_mw", "charge_at_peak_mw"]
+HOURLY_COLUMNS = ["day", "hour_ending", "discharge_pct", "charge_pct"]
+
+
+def broken_report(report):
+    problems = []
+    for column in DAILY_COLUMNS:
+        if report[column] is None:
+            problems.append(column + " missing")
+    if problems:
+        return problems
+    for name in ["discharge", "charge"]:
+        hours = len(report[name + "_pct"])
+        if hours < 20 or hours > 25:
+            problems.append(str(hours) + " " + name + " hours")
+    peak_pct = report["discharge_pct"].get(report["peak_hour"]) or 0
+    capacity = report["installed_discharge_mw"]
+    computed = round(peak_pct * capacity / 100)
+    if abs(computed - report["discharge_at_peak_mw"]) > 0.05 * capacity / 100 + 1:
+        problems.append("peak hour " + str(computed) + " MW vs stated " + str(report["discharge_at_peak_mw"]))
+    return problems
+
+
+def odd_report(report, capacity_day_before):
+    warnings = []
+    capacity = report["installed_discharge_mw"]
+    if capacity_day_before and abs(capacity - capacity_day_before) > 0.2 * capacity_day_before:
+        warnings.append("capacity " + str(capacity_day_before) + " -> " + str(capacity) + " MW")
+    hours = len(report["discharge_pct"])
+    if hours < 23:
+        warnings.append(str(hours) + " hours")
+    return warnings
+
+
+def daily_values(reports):
+    return [[report[column] for column in DAILY_COLUMNS] + [report["doc_id"]] for report in reports]
+
+
+def hourly_values(reports):
+    values = []
+    for report in reports:
+        for hour in sorted(set(report["discharge_pct"]) | set(report["charge_pct"])):
+            values.append((report["day"], hour, report["discharge_pct"].get(hour), report["charge_pct"].get(hour)))
+    return values
+
+
+def refresh_esr(cursor, settings):
+    known = {row[0] for row in cursor.execute("SELECT doc_id FROM raw.esr_daily").fetchall()}
+    token = get_token(settings)
+    listed = json.loads(ercot_get(settings, token, "/archive/np4-765-er?size=7"))["archives"]
+    reports = []
+    for item in listed:
+        if item["docId"] in known:
+            continue
+        report = read_report(io.BytesIO(ercot_get(settings, token, "/archive/np4-765-er?download=" + str(item["docId"]))))
+        report["doc_id"] = item["docId"]
+        problems = broken_report(report)
+        if problems:
+            raise ValueError("battery report " + str(report["day"]) + ": " + "; ".join(problems))
+        reports.append(report)
+    warnings = []
+    for report in reports:
+        before = cursor.execute(
+            "SELECT installed_discharge_mw FROM raw.esr_daily WHERE day < %s ORDER BY day DESC LIMIT 1",
+            (report["day"],)).fetchone()
+        for warning in odd_report(report, before[0] if before else None):
+            warnings.append(str(report["day"]) + " " + warning)
+    days_new, days_changed = refresh.upsert(cursor, "esr_daily", ["day"], DAILY_COLUMNS + ["doc_id"], daily_values(reports))
+    refresh.upsert(cursor, "esr_hourly", ["day", "hour_ending"], HOURLY_COLUMNS, hourly_values(reports))
+    return len(reports), days_new, days_changed, warnings
 
 
 def load_all(settings):
@@ -175,20 +222,13 @@ def load_all(settings):
         reports.append(report)
     with refresh.connect(refresh.connection_string(settings)) as connection:
         cursor = connection.cursor()
-        cursor.execute(CREATE_TABLES)
+        refresh.run_sql_file(cursor, "sql/ops.sql")
         cursor.execute("DELETE FROM raw.esr_hourly")
         cursor.execute("DELETE FROM raw.esr_daily")
-        cursor.executemany(
-            "INSERT INTO raw.esr_daily (" + ", ".join(DAILY_COLUMNS) + ", doc_id) VALUES (" + ", ".join(["%s"] * 10) + ")",
-            [[report[column] for column in DAILY_COLUMNS] + [report["doc_id"]] for report in reports])
-        hourly = []
-        for report in reports:
-            hours = sorted(set(report["discharge_pct"]) | set(report["charge_pct"]))
-            for hour in hours:
-                hourly.append((report["day"], hour, report["discharge_pct"].get(hour), report["charge_pct"].get(hour)))
-        cursor.executemany("INSERT INTO raw.esr_hourly VALUES (%s, %s, %s, %s)", hourly)
+        refresh.upsert(cursor, "esr_daily", ["day"], DAILY_COLUMNS + ["doc_id"], daily_values(reports))
+        refresh.upsert(cursor, "esr_hourly", ["day", "hour_ending"], HOURLY_COLUMNS, hourly_values(reports))
         connection.commit()
-    print(len(reports), "days,", len(hourly), "hours loaded")
+    print(len(reports), "days loaded")
 
 
 if __name__ == "__main__":
