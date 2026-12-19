@@ -1,0 +1,51 @@
+name: refresh
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install "psycopg[binary]"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-2
+
+      - name: Open the database to this runner
+        run: |
+          ip=$(curl -s https://checkip.amazonaws.com)
+          echo "RUNNER_IP=$ip" >> "$GITHUB_ENV"
+          aws ec2 authorize-security-group-ingress --group-id "${{ secrets.DB_SECURITY_GROUP }}" --protocol tcp --port 5432 --cidr "$ip/32"
+
+      - name: Refresh
+        run: python refresh.py
+        env:
+          EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
+          DB_SERVER: ${{ secrets.DB_SERVER }}
+          DB_NAME: ercot
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+
+      - name: Close the database again
+        if: always() && env.RUNNER_IP != ''
+        run: aws ec2 revoke-security-group-ingress --group-id "${{ secrets.DB_SECURITY_GROUP }}" --protocol tcp --port 5432 --cidr "$RUNNER_IP/32"
