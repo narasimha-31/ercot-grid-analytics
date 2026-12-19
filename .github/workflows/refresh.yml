@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - run: pip install "psycopg[binary]"
+      - run: pip install "psycopg[binary]" pypdf
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -45,6 +45,9 @@ jobs:
           DB_NAME: ercot
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          ERCOT_USERNAME: ${{ secrets.ERCOT_USERNAME }}
+          ERCOT_PASSWORD: ${{ secrets.ERCOT_PASSWORD }}
+          ERCOT_KEY: ${{ secrets.ERCOT_KEY }}
 
       - name: Close the database again
         if: always() && env.RUNNER_IP != ''
