@@ -1,5 +1,5 @@
-IF SCHEMA_ID('raw') IS NULL EXEC('CREATE SCHEMA raw');
-GO
+CREATE SCHEMA IF NOT EXISTS raw;
+
 -- raw keeps everything as text, typing happens in the clean step
 DROP TABLE IF EXISTS raw.zone_demand, raw.grid_hourly, raw.fuel_gen, raw.weather;
 

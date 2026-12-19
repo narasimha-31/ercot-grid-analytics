@@ -1,96 +1,80 @@
-IF SCHEMA_ID('clean') IS NULL EXEC('CREATE SCHEMA clean');
-GO
+CREATE SCHEMA IF NOT EXISTS clean;
+
 DROP TABLE IF EXISTS clean.grid_hourly, clean.weather, clean.zone_demand, clean.fuel_gen, clean.events;
-GO
 
 -- one row per hour, the four eia types side by side
-SELECT CAST(REPLACE(period, 'T', ' ') + ':00' AS datetime2(0)) AS hour_utc,
-       CAST(CAST(REPLACE(period, 'T', ' ') + ':00' AS datetime2(0))
-                AT TIME ZONE 'UTC'
-                AT TIME ZONE 'Central Standard Time' AS datetime2(0)) AS hour_central,
-       MAX(CASE WHEN type = 'D'  THEN CAST(value AS int) END) AS demand_mwh,
-       MAX(CASE WHEN type = 'DF' THEN CAST(value AS int) END) AS ercot_forecast_mwh,
-       MAX(CASE WHEN type = 'NG' THEN CAST(value AS int) END) AS net_generation_mwh,
-       MAX(CASE WHEN type = 'TI' THEN CAST(value AS int) END) AS interchange_mwh
-INTO clean.grid_hourly
-FROM raw.grid_hourly
-GROUP BY period;
-GO
+CREATE TABLE clean.grid_hourly AS
+WITH hours AS (
+    SELECT (replace(period, 'T', ' ') || ':00')::timestamp(0) AS hour_utc,
+           MAX(CASE WHEN type = 'D'  THEN value::int END) AS demand_mwh,
+           MAX(CASE WHEN type = 'DF' THEN value::int END) AS ercot_forecast_mwh,
+           MAX(CASE WHEN type = 'NG' THEN value::int END) AS net_generation_mwh,
+           MAX(CASE WHEN type = 'TI' THEN value::int END) AS interchange_mwh
+    FROM raw.grid_hourly
+    GROUP BY period
+),
+with_central AS (
+    SELECT hours.*,
+           (hour_utc AT TIME ZONE 'UTC' AT TIME ZONE 'America/Chicago')::timestamp(0) AS hour_central
+    FROM hours
+)
+-- timestamps mark the end of the hour, so step back one before taking the day
+SELECT hour_utc,
+       hour_central,
+       demand_mwh,
+       ercot_forecast_mwh,
+       net_generation_mwh,
+       interchange_mwh,
+       (hour_central - interval '1 hour')::date                     AS day_central,
+       EXTRACT(hour FROM hour_central - interval '1 hour')::int + 1 AS hour_ending,
+       trim(to_char(hour_central - interval '1 hour', 'Day'))       AS day_name
+FROM with_central;
 
-ALTER TABLE clean.grid_hourly ALTER COLUMN hour_utc datetime2(0) NOT NULL;
-GO
 ALTER TABLE clean.grid_hourly ADD PRIMARY KEY (hour_utc);
 
--- timestamps mark the end of the hour, so step back one before taking the day
-ALTER TABLE clean.grid_hourly ADD
-    day_central AS CAST(DATEADD(hour, -1, hour_central) AS date),
-    hour_ending AS DATEPART(hour, DATEADD(hour, -1, hour_central)) + 1,
-    day_name    AS DATENAME(weekday, DATEADD(hour, -1, hour_central));
-GO
-
-SELECT city,
-       CAST(time + ':00' AS datetime2(0))   AS hour_utc,
-       CAST(temperature_f AS decimal(4, 1)) AS temperature_f,
-       CAST(humidity_pct AS tinyint)        AS humidity_pct
-INTO clean.weather
+CREATE TABLE clean.weather AS
+SELECT city::varchar(20)                               AS city,
+       (replace(time, 'T', ' ') || ':00')::timestamp(0) AS hour_utc,
+       temperature_f::numeric(4, 1)                     AS temperature_f,
+       humidity_pct::smallint                           AS humidity_pct
 FROM raw.weather;
-GO
 
-ALTER TABLE clean.weather ALTER COLUMN city varchar(20) NOT NULL;
-ALTER TABLE clean.weather ALTER COLUMN hour_utc datetime2(0) NOT NULL;
-GO
 ALTER TABLE clean.weather ADD PRIMARY KEY (city, hour_utc);
-GO
 
-SELECT CAST(subba AS varchar(4))                               AS zone,
-       CAST(REPLACE(period, 'T', ' ') + ':00' AS datetime2(0)) AS hour_utc,
-       CAST(value AS int)                                      AS demand_mwh
-INTO clean.zone_demand
+CREATE TABLE clean.zone_demand AS
+SELECT subba::varchar(4)                                  AS zone,
+       (replace(period, 'T', ' ') || ':00')::timestamp(0) AS hour_utc,
+       value::int                                         AS demand_mwh
 FROM raw.zone_demand;
-GO
 
-ALTER TABLE clean.zone_demand ALTER COLUMN zone varchar(4) NOT NULL;
-ALTER TABLE clean.zone_demand ALTER COLUMN hour_utc datetime2(0) NOT NULL;
-GO
 ALTER TABLE clean.zone_demand ADD PRIMARY KEY (zone, hour_utc);
-GO
 
 -- eia put battery charging under UES until 2025-12-15, so fold it back into BAT
-SELECT CAST(REPLACE(period, 'T', ' ') + ':00' AS datetime2(0)) AS hour_utc,
-       CAST(CASE WHEN fueltype = 'UES' THEN 'BAT' ELSE fueltype END AS varchar(5)) AS fuel_type,
-       SUM(CAST(value AS int)) AS generation_mwh
-INTO clean.fuel_gen
+CREATE TABLE clean.fuel_gen AS
+SELECT (replace(period, 'T', ' ') || ':00')::timestamp(0)                 AS hour_utc,
+       (CASE WHEN fueltype = 'UES' THEN 'BAT' ELSE fueltype END)::varchar(5) AS fuel_type,
+       SUM(value::int)                                                    AS generation_mwh
 FROM raw.fuel_gen
-GROUP BY period,
-         CASE WHEN fueltype = 'UES' THEN 'BAT' ELSE fueltype END;
-GO
+GROUP BY 1, 2;
 
-ALTER TABLE clean.fuel_gen ALTER COLUMN hour_utc datetime2(0) NOT NULL;
-ALTER TABLE clean.fuel_gen ALTER COLUMN fuel_type varchar(5) NOT NULL;
-GO
 ALTER TABLE clean.fuel_gen ADD PRIMARY KEY (hour_utc, fuel_type);
-GO
 
 -- on these days eia filed gas as OTH; the hourly total matches, so move it back
-UPDATE n
-SET n.generation_mwh = n.generation_mwh + o.generation_mwh
-FROM clean.fuel_gen    AS n
-JOIN clean.fuel_gen    AS o
-  ON o.hour_utc = n.hour_utc
- AND o.fuel_type = 'OTH'
-JOIN clean.grid_hourly AS g
-  ON g.hour_utc = n.hour_utc
-WHERE n.fuel_type = 'NG'
+UPDATE clean.fuel_gen AS n
+SET generation_mwh = n.generation_mwh + o.generation_mwh
+FROM clean.fuel_gen AS o, clean.grid_hourly AS g
+WHERE o.hour_utc = n.hour_utc
+  AND o.fuel_type = 'OTH'
+  AND g.hour_utc = n.hour_utc
+  AND n.fuel_type = 'NG'
   AND g.day_central IN ('2019-12-18', '2020-01-08', '2020-01-15', '2020-01-22', '2020-03-18');
 
-UPDATE o
-SET o.generation_mwh = 0
-FROM clean.fuel_gen    AS o
-JOIN clean.grid_hourly AS g
-  ON g.hour_utc = o.hour_utc
-WHERE o.fuel_type = 'OTH'
+UPDATE clean.fuel_gen AS o
+SET generation_mwh = 0
+FROM clean.grid_hourly AS g
+WHERE g.hour_utc = o.hour_utc
+  AND o.fuel_type = 'OTH'
   AND g.day_central IN ('2019-12-18', '2020-01-08', '2020-01-15', '2020-01-22', '2020-03-18');
-GO
 
 -- days when demand was cut or far off normal, left out of training
 CREATE TABLE clean.events (
@@ -100,4 +84,3 @@ CREATE TABLE clean.events (
 );
 INSERT INTO clean.events (event_name, first_day, last_day)
 VALUES ('Winter Storm Uri', '2021-02-15', '2021-02-25');
-GO
