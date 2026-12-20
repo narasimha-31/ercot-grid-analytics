@@ -14,15 +14,24 @@ WITH hours AS (
     FROM raw.grid_hourly
     GROUP BY period
 ),
+-- from 2024-11-06 to 2025-12-14 eia demand left out battery charging (UES), so add it back
+charging AS (
+    SELECT (replace(period, 'T', ' ') || ':00')::timestamp(0) AS hour_utc, -value::int AS charging_mwh
+    FROM raw.fuel_gen
+    WHERE fueltype = 'UES'
+),
 with_central AS (
     SELECT hours.*,
-           (hour_utc AT TIME ZONE 'UTC' AT TIME ZONE 'America/Chicago')::timestamp(0) AS hour_central
+           hours.demand_mwh + COALESCE(c.charging_mwh, 0) AS demand_with_charging_mwh,
+           (hours.hour_utc AT TIME ZONE 'UTC' AT TIME ZONE 'America/Chicago')::timestamp(0) AS hour_central
     FROM hours
+    LEFT JOIN charging AS c ON c.hour_utc = hours.hour_utc
 )
 -- timestamps mark the end of the hour, so step back one before taking the day
 SELECT hour_utc,
        hour_central,
        demand_mwh,
+       demand_with_charging_mwh,
        ercot_forecast_mwh,
        net_generation_mwh,
        interchange_mwh,
