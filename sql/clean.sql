@@ -188,6 +188,7 @@ UNION ALL
 SELECT day, 'ERCOT', 'hours short', report_hours || ' of ' || day_hours || ' hours'
 FROM hours
 WHERE report_hours < day_hours
+  AND NOT (day_hours = 25 AND report_hours = 24)
 UNION ALL
 SELECT day, 'ERCOT', 'capacity typo', mw || ' MW, days around it ' || before || ' and ' || after
 FROM capacity
@@ -195,10 +196,14 @@ WHERE ABS(mw - before) > 0.2 * before
   AND ABS(mw - after) > 0.2 * after;
 
 INSERT INTO clean.day_flags (day, source, problem, detail)
-WITH ercot AS (
+WITH fall_back AS (
+    SELECT day_central AS day FROM clean.grid_hourly GROUP BY day_central HAVING COUNT(*) = 25
+),
+ercot AS (
     SELECT h.day,
-           ROUND(SUM(COALESCE(h.discharge_pct, 0) * d.installed_discharge_mw / 100
-                   - COALESCE(h.charge_pct, 0) * d.installed_charge_mw / 100))::int AS net_mwh
+           ROUND(SUM((COALESCE(h.discharge_pct, 0) * d.installed_discharge_mw / 100
+                    - COALESCE(h.charge_pct, 0) * d.installed_charge_mw / 100)
+                   * CASE WHEN h.hour_ending = 2 AND h.day IN (SELECT day FROM fall_back) THEN 2 ELSE 1 END))::int AS net_mwh
     FROM raw.esr_hourly AS h
     JOIN raw.esr_daily AS d ON d.day = h.day
     GROUP BY h.day
@@ -218,7 +223,8 @@ WHERE ABS(e.net_mwh - a.net_mwh) > 500
 
 -- ercot by default; eia where ercot is missing or off by more than 200 MW in an hour
 -- eia had charge (UES) and discharge (BAT) apart until 2025-12-15, one net BAT after
--- ercot calls the spring-forward 1-2 AM hour 2 and folds the second fall-back 1 AM hour into 2
+-- ercot calls the spring-forward 1-2 AM hour 2
+-- on fall-back days ercot's hour 2 is the average of the second 1 AM hour and 2 AM, so eia is averaged too
 CREATE TABLE clean.battery_hourly AS
 WITH grid AS (
     SELECT hour_utc,
@@ -246,8 +252,8 @@ ercot AS (
 eia AS (
     SELECT g.day_central AS day,
            g.hour_ending,
-           SUM(CASE WHEN r.fueltype = 'BAT' THEN r.value::int END) AS bat,
-           SUM(CASE WHEN r.fueltype = 'UES' THEN r.value::int END) AS ues
+           ROUND(SUM(CASE WHEN r.fueltype = 'BAT' THEN r.value::int END)::numeric / COUNT(DISTINCT r.period))::int AS bat,
+           ROUND(SUM(CASE WHEN r.fueltype = 'UES' THEN r.value::int END)::numeric / COUNT(DISTINCT r.period))::int AS ues
     FROM raw.fuel_gen AS r
     JOIN grid AS g ON to_char(g.hour_utc, 'YYYY-MM-DD"T"HH24') = r.period
     WHERE r.fueltype IN ('BAT', 'UES')
@@ -328,8 +334,14 @@ SELECT day,
        source::varchar(14) AS source
 FROM picked;
 
-ALTER TABLE clean.battery_hourly ADD PRIMARY KEY (day, hour_ending);
-ALTER TABLE clean.battery_hourly ADD UNIQUE (hour_utc);
+-- give the second fall-back 1 AM hour its own row with hour 2's average
+INSERT INTO clean.battery_hourly
+SELECT day, 1, hour_utc - interval '1 hour', discharge_mw, charge_mw, net_mw, eia_net_mw, source
+FROM clean.battery_hourly
+WHERE hour_ending = 2
+  AND day IN (SELECT day_central FROM clean.grid_hourly GROUP BY day_central HAVING COUNT(*) = 25);
+
+ALTER TABLE clean.battery_hourly ADD PRIMARY KEY (hour_utc);
 
 UPDATE clean.grid_hourly AS g
 SET demand_with_charging_mwh = g.demand_mwh + ROUND(b.charge_mw)::int
