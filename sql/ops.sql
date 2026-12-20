@@ -26,8 +26,17 @@ CREATE TABLE IF NOT EXISTS raw.esr_hourly (
     PRIMARY KEY (day, hour_ending)
 );
 
+CREATE TABLE IF NOT EXISTS raw.esr_dispatch (
+    day          date,
+    hour_ending  smallint,
+    discharge_mw numeric(7,1),
+    charge_mw    numeric(7,1),
+    PRIMARY KEY (day, hour_ending)
+);
+
 CREATE TABLE IF NOT EXISTS raw.esr_daily_stage (LIKE raw.esr_daily);
 CREATE TABLE IF NOT EXISTS raw.esr_hourly_stage (LIKE raw.esr_hourly);
+CREATE TABLE IF NOT EXISTS raw.esr_dispatch_stage (LIKE raw.esr_dispatch);
 
 CREATE TABLE IF NOT EXISTS ops.run_log (
     run_id          int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

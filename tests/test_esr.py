@@ -59,3 +59,12 @@ def test_odd_report_warns_on_capacity_jump_and_short_day():
 
 def test_normal_report_has_no_warnings():
     assert esr.odd_report(good_report(), 22646) == []
+
+
+def test_dispatch_hours_average_and_flip_charge():
+    rows = [
+        {"SCEDTimestamp": "2026-03-08T19:05:18", "repeatHourFlag": False, "sumBasePointESRDischarge": 4000.0, "sumBasePointESRCharge": -100.0},
+        {"SCEDTimestamp": "2026-03-08T19:10:18", "repeatHourFlag": False, "sumBasePointESRDischarge": 4200.0, "sumBasePointESRCharge": -50.0},
+        {"SCEDTimestamp": "2026-11-01T01:05:18", "repeatHourFlag": True, "sumBasePointESRDischarge": 9.0, "sumBasePointESRCharge": -9.0},
+    ]
+    assert esr.dispatch_hours(rows) == [(date(2026, 3, 8), 20, 4100.0, 75.0)]

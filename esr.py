@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pypdf
 
@@ -188,6 +188,46 @@ def hourly_values(reports):
     return values
 
 
+DISPATCH_COLUMNS = ["day", "hour_ending", "discharge_mw", "charge_mw"]
+
+
+def dispatch_hours(rows):
+    hours = {}
+    for row in rows:
+        if row["repeatHourFlag"]:
+            continue
+        moment = datetime.fromisoformat(row["SCEDTimestamp"])
+        total = hours.setdefault((moment.date(), moment.hour + 1), [0.0, 0.0, 0])
+        total[0] += row["sumBasePointESRDischarge"] or 0
+        total[1] -= row["sumBasePointESRCharge"] or 0
+        total[2] += 1
+    values = []
+    for (day, hour), (out, charge, count) in sorted(hours.items()):
+        values.append((day, hour, round(out / count, 1), round(charge / count, 1)))
+    return values
+
+
+def missing_days(cursor):
+    sql = "SELECT d::date FROM generate_series((SELECT MIN(day) FROM raw.esr_daily), (SELECT MAX(day) FROM raw.esr_daily), interval '1 day') AS d"
+    sql += " WHERE d::date NOT IN (SELECT day FROM raw.esr_daily) AND d::date NOT IN (SELECT day FROM raw.esr_dispatch)"
+    return [row[0] for row in cursor.execute(sql).fetchall()]
+
+
+# a missing report day gets ercot's dispatch for it and the days on each side, to scale against
+def refresh_dispatch(cursor, settings, token):
+    hours = {}
+    for day in missing_days(cursor):
+        start = (day - timedelta(days=1)).isoformat() + "T00:00:00"
+        end = (day + timedelta(days=2)).isoformat() + "T00:00:00"
+        path = "/np3-910-er/2d_agg_gen_summary?SCEDTimestampFrom=" + start + "&SCEDTimestampTo=" + end + "&size=2000"
+        answer = json.loads(ercot_get(settings, token, path))
+        names = [field["name"] for field in answer["fields"]]
+        for value in dispatch_hours([dict(zip(names, row)) for row in answer["data"]]):
+            hours[(value[0], value[1])] = value
+    rows_new, rows_changed = refresh.upsert(cursor, "esr_dispatch", ["day", "hour_ending"], DISPATCH_COLUMNS, list(hours.values()))
+    return rows_new + rows_changed
+
+
 def refresh_esr(cursor, settings):
     known = {row[0] for row in cursor.execute("SELECT doc_id FROM raw.esr_daily").fetchall()}
     token = get_token(settings)
@@ -211,6 +251,9 @@ def refresh_esr(cursor, settings):
             warnings.append(str(report["day"]) + " " + warning)
     days_new, days_changed = refresh.upsert(cursor, "esr_daily", ["day"], DAILY_COLUMNS + ["doc_id"], daily_values(reports))
     refresh.upsert(cursor, "esr_hourly", ["day", "hour_ending"], HOURLY_COLUMNS, hourly_values(reports))
+    dispatch_rows = refresh_dispatch(cursor, settings, token)
+    if dispatch_rows:
+        warnings.append(str(dispatch_rows) + " dispatch hours for missing reports")
     return len(reports), days_new, days_changed, warnings
 
 

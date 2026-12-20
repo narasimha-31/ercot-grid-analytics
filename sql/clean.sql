@@ -253,37 +253,78 @@ eia AS (
       AND g.day_central NOT IN (SELECT day FROM clean.day_flags WHERE problem IN ('copied day', 'fuel mix missing'))
     GROUP BY g.day_central, g.hour_ending
 ),
-both_sources AS (
-    SELECT COALESCE(e.day, a.day)                 AS day,
-           COALESCE(e.hour_ending, a.hour_ending) AS hour_ending,
+-- dispatch instructions run below what batteries really did, so scale them by the report days around them
+dispatch AS (
+    SELECT p.day,
+           p.hour_ending,
+           ROUND(p.discharge_mw * r.out_ratio)::int AS out_mw,
+           ROUND(p.charge_mw * r.in_ratio)::int     AS in_mw
+    FROM raw.esr_dispatch AS p
+    CROSS JOIN LATERAL (
+        SELECT SUM(e.out_mw) / NULLIF(SUM(n.discharge_mw), 0) AS out_ratio,
+               SUM(e.in_mw) / NULLIF(SUM(n.charge_mw), 0)     AS in_ratio
+        FROM raw.esr_dispatch AS n
+        JOIN ercot AS e ON e.day = n.day AND e.hour_ending = n.hour_ending
+        WHERE n.day BETWEEN p.day - 3 AND p.day + 3
+    ) AS r
+    WHERE p.day NOT IN (SELECT day FROM raw.esr_daily)
+),
+all_hours AS (
+    SELECT day, hour_ending FROM ercot
+    UNION
+    SELECT day, hour_ending FROM eia
+    UNION
+    SELECT day, hour_ending FROM dispatch
+),
+all_sources AS (
+    SELECT k.day,
+           k.hour_ending,
            e.out_mw,
            e.in_mw,
-           a.bat + COALESCE(a.ues, 0)             AS eia_net,
+           a.bat + COALESCE(a.ues, 0) AS eia_net,
            a.bat,
-           a.ues
-    FROM ercot AS e
-    FULL JOIN eia AS a ON a.day = e.day AND a.hour_ending = e.hour_ending
+           a.ues,
+           p.out_mw                   AS dispatch_out,
+           p.in_mw                    AS dispatch_in
+    FROM all_hours AS k
+    LEFT JOIN ercot AS e ON e.day = k.day AND e.hour_ending = k.hour_ending
+    LEFT JOIN eia AS a ON a.day = k.day AND a.hour_ending = k.hour_ending
+    LEFT JOIN dispatch AS p ON p.day = k.day AND p.hour_ending = k.hour_ending
 ),
 picked AS (
     SELECT *,
            CASE
                WHEN out_mw IS NOT NULL AND (eia_net IS NULL OR ABS(out_mw - in_mw - eia_net) <= 200) THEN 'ercot'
                WHEN ues IS NOT NULL THEN 'eia split'
+               WHEN dispatch_out IS NOT NULL THEN 'ercot dispatch'
                ELSE 'eia net only'
            END AS source
-    FROM both_sources
+    FROM all_sources
     WHERE day >= (SELECT MIN(day) FROM raw.esr_daily)
 )
 -- the hour start is never ambiguous on clock change days, the end can be
+-- on dispatch hours charge comes from eia's net when there is one, so the net stays exact
 SELECT day,
        hour_ending::smallint AS hour_ending,
        (((day + (hour_ending - 1) * interval '1 hour') AT TIME ZONE 'America/Chicago') AT TIME ZONE 'UTC'
            + interval '1 hour')::timestamp(0) AS hour_utc,
-       CASE source WHEN 'ercot' THEN out_mw WHEN 'eia split' THEN bat END AS discharge_mw,
-       CASE source WHEN 'ercot' THEN in_mw WHEN 'eia split' THEN -ues END AS charge_mw,
-       CASE source WHEN 'ercot' THEN out_mw - in_mw ELSE eia_net END     AS net_mw,
-       eia_net                                                           AS eia_net_mw,
-       source::varchar(12)                                               AS source
+       CASE source
+           WHEN 'ercot' THEN out_mw
+           WHEN 'eia split' THEN bat
+           WHEN 'ercot dispatch' THEN dispatch_out
+       END AS discharge_mw,
+       CASE source
+           WHEN 'ercot' THEN in_mw
+           WHEN 'eia split' THEN -ues
+           WHEN 'ercot dispatch' THEN COALESCE(dispatch_out - eia_net, dispatch_in)
+       END AS charge_mw,
+       CASE source
+           WHEN 'ercot' THEN out_mw - in_mw
+           WHEN 'ercot dispatch' THEN COALESCE(eia_net, dispatch_out - dispatch_in)
+           ELSE eia_net
+       END AS net_mw,
+       eia_net AS eia_net_mw,
+       source::varchar(14) AS source
 FROM picked;
 
 ALTER TABLE clean.battery_hourly ADD PRIMARY KEY (day, hour_ending);
