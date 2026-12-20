@@ -14,7 +14,7 @@ WITH hours AS (
     FROM raw.grid_hourly
     GROUP BY period
 ),
--- eia demand leaves out battery charging; UES here, ercot charging fills in below
+-- since eia's battery data began (2024-11-06) its demand leaves out charging; UES here, ercot charging below
 charging AS (
     SELECT (replace(period, 'T', ' ') || ':00')::timestamp(0) AS hour_utc, -value::int AS charging_mwh
     FROM raw.fuel_gen
@@ -221,6 +221,17 @@ JOIN eia AS a ON a.day = e.day
 WHERE ABS(e.net_mwh - a.net_mwh) > 500
   AND e.day < (SELECT day FROM checked_until);
 
+-- from 2025-12-05 (RTC+B) ercot load leaves out charging, so eia demand should equal ercot's peak
+INSERT INTO clean.day_flags (day, source, problem, detail)
+SELECT DISTINCT d.day, 'EIA', 'charging taken twice',
+       'ERCOT peak ' || d.peak_load_mw || ' vs EIA ' || g.demand_mwh || ' MW'
+FROM raw.esr_daily AS d
+JOIN raw.esr_hourly AS h ON h.day = d.day AND h.hour_ending = d.peak_hour
+JOIN clean.grid_hourly AS g ON g.day_central = d.day AND g.hour_ending = d.peak_hour
+WHERE d.day >= '2025-12-05'
+  AND d.peak_load_mw - g.demand_mwh >= 10
+  AND ABS(d.peak_load_mw - g.demand_mwh - h.charge_pct * d.installed_charge_mw / 100) < d.peak_load_mw - g.demand_mwh;
+
 -- ercot by default; eia where ercot is missing or off by more than 200 MW in an hour
 -- eia had charge (UES) and discharge (BAT) apart until 2025-12-15, one net BAT after
 -- ercot calls the spring-forward 1-2 AM hour 2
@@ -344,10 +355,25 @@ WHERE hour_ending = 2
 ALTER TABLE clean.battery_hourly ADD PRIMARY KEY (hour_utc);
 
 UPDATE clean.grid_hourly AS g
+SET demand_mwh = g.demand_mwh + ROUND(b.charge_mw)::int
+FROM clean.battery_hourly AS b
+WHERE b.hour_utc = g.hour_utc
+  AND g.day_central IN (SELECT day FROM clean.day_flags WHERE problem = 'charging taken twice');
+
+-- before eia's battery data its demand already had charging in it
+UPDATE clean.grid_hourly AS g
 SET demand_with_charging_mwh = g.demand_mwh + ROUND(b.charge_mw)::int
 FROM clean.battery_hourly AS b
 WHERE b.hour_utc = g.hour_utc
-  AND b.charge_mw IS NOT NULL;
+  AND b.charge_mw IS NOT NULL
+  AND g.hour_utc >= (SELECT (replace(MIN(period), 'T', ' ') || ':00')::timestamp FROM raw.fuel_gen WHERE fueltype IN ('BAT', 'UES'));
+
+-- from 2024-10-23 until its battery data began, eia dropped battery output from OTH
+INSERT INTO clean.fuel_gen (hour_utc, fuel_type, generation_mwh, source)
+SELECT b.hour_utc, 'BAT', ROUND(b.discharge_mw)::int, 'ercot'
+FROM clean.battery_hourly AS b
+WHERE b.day >= '2024-10-23'
+  AND b.hour_utc < (SELECT (replace(MIN(period), 'T', ' ') || ':00')::timestamp FROM raw.fuel_gen WHERE fueltype IN ('BAT', 'UES'));
 
 -- capacity on a typo or missing day comes from the last good report before it
 CREATE TABLE clean.battery_daily AS
@@ -392,11 +418,12 @@ LEFT JOIN totals AS t ON t.day = a.day;
 
 ALTER TABLE clean.battery_daily ADD PRIMARY KEY (day);
 
--- on days eia copied or lost its fuel mix, use ercot's plant output and the clean battery numbers
+-- on days eia copied, lost or mixed up its fuel mix, use ercot's plant output and the clean battery numbers
 CREATE TEMP TABLE replaced_hours ON COMMIT DROP AS
 SELECT g.hour_utc
 FROM clean.grid_hourly AS g
-WHERE g.day_central IN (SELECT day FROM clean.day_flags WHERE problem IN ('copied day', 'fuel mix missing'))
+WHERE g.day_central IN (SELECT day FROM clean.day_flags
+                        WHERE problem IN ('copied day', 'fuel mix missing', 'charging taken twice'))
   AND g.day_central IN (SELECT day FROM raw.sced_fuel);
 
 DELETE FROM clean.fuel_gen
@@ -410,3 +437,30 @@ UNION ALL
 SELECT hour_utc, 'BAT', net_mw, 'ercot'
 FROM clean.battery_hourly
 WHERE hour_utc IN (SELECT hour_utc FROM replaced_hours);
+
+-- single missing eia values come from the hour's balance: fuels = demand + interchange
+CREATE TEMP TABLE fuel_hours ON COMMIT DROP AS
+SELECT hour_utc, SUM(generation_mwh) AS fuel_mwh
+FROM clean.fuel_gen
+GROUP BY hour_utc;
+
+UPDATE clean.grid_hourly AS g
+SET demand_mwh = f.fuel_mwh - g.interchange_mwh,
+    demand_with_charging_mwh = f.fuel_mwh - g.interchange_mwh
+FROM fuel_hours AS f
+WHERE f.hour_utc = g.hour_utc
+  AND g.demand_mwh IS NULL
+  AND g.interchange_mwh IS NOT NULL;
+
+UPDATE clean.grid_hourly AS g
+SET interchange_mwh = f.fuel_mwh - g.demand_mwh
+FROM fuel_hours AS f
+WHERE f.hour_utc = g.hour_utc
+  AND g.interchange_mwh IS NULL
+  AND g.demand_mwh IS NOT NULL;
+
+UPDATE clean.grid_hourly AS g
+SET net_generation_mwh = f.fuel_mwh
+FROM fuel_hours AS f
+WHERE f.hour_utc = g.hour_utc
+  AND g.net_generation_mwh IS NULL;

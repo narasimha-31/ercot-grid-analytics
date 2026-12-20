@@ -19,7 +19,9 @@ BEGIN
     IF (SELECT SUM(value::bigint) FROM raw.fuel_gen
         WHERE (replace(period, 'T', ' ') || ':00')::timestamp
               NOT IN (SELECT hour_utc FROM clean.fuel_gen WHERE source = 'ercot'))
-       <> (SELECT SUM(generation_mwh) FROM clean.fuel_gen WHERE source = 'eia') THEN
+       <> (SELECT SUM(generation_mwh) FROM clean.fuel_gen
+           WHERE source = 'eia'
+             AND hour_utc NOT IN (SELECT hour_utc FROM clean.fuel_gen WHERE source = 'ercot')) THEN
         RAISE EXCEPTION 'Fuel generation total in clean does not match raw';
     END IF;
 
