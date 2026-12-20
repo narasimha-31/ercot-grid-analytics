@@ -1,6 +1,7 @@
 CREATE SCHEMA IF NOT EXISTS clean;
 
-DROP TABLE IF EXISTS clean.grid_hourly, clean.weather, clean.zone_demand, clean.fuel_gen, clean.events;
+DROP TABLE IF EXISTS clean.grid_hourly, clean.weather, clean.zone_demand, clean.fuel_gen, clean.events,
+    clean.day_flags, clean.battery_hourly;
 
 -- one row per hour, the four eia types side by side
 CREATE TABLE clean.grid_hourly AS
@@ -84,3 +85,197 @@ CREATE TABLE clean.events (
 );
 INSERT INTO clean.events (event_name, first_day, last_day)
 VALUES ('Winter Storm Uri', '2021-02-15', '2021-02-25');
+
+CREATE TABLE clean.day_flags (
+    day     date        NOT NULL,
+    source  varchar(5)  NOT NULL,
+    problem varchar(30) NOT NULL,
+    detail  text,
+    PRIMARY KEY (day, problem)
+);
+
+-- eia's newest day is still filling in, so only days before it are checked
+CREATE TEMP TABLE checked_until ON COMMIT DROP AS
+SELECT g.day_central AS day
+FROM clean.grid_hourly AS g
+WHERE g.hour_utc = (SELECT MAX(hour_utc) FROM clean.fuel_gen);
+
+INSERT INTO clean.day_flags (day, source, problem, detail)
+WITH fuel_hours AS (
+    SELECT hour_utc, SUM(generation_mwh) AS fuel_mwh
+    FROM clean.fuel_gen
+    GROUP BY hour_utc
+),
+days AS (
+    SELECT g.day_central AS day,
+           COUNT(*)                              AS grid_hours,
+           COUNT(g.interchange_mwh)              AS interchange_hours,
+           COUNT(f.fuel_mwh)                     AS fuel_hours,
+           SUM(f.fuel_mwh)                       AS fuel_mwh,
+           SUM(g.demand_mwh + g.interchange_mwh) AS demand_plus_interchange
+    FROM clean.grid_hourly AS g
+    LEFT JOIN fuel_hours AS f ON f.hour_utc = g.hour_utc
+    WHERE g.day_central > (SELECT MIN(hour_utc)::date FROM clean.fuel_gen)
+      AND g.day_central < (SELECT day FROM checked_until)
+    GROUP BY g.day_central
+)
+SELECT day, 'EIA', 'fuel mix missing', fuel_hours || ' of ' || grid_hours || ' hours'
+FROM days
+WHERE fuel_hours < grid_hours
+UNION ALL
+SELECT day, 'EIA', 'interchange missing', interchange_hours || ' of ' || grid_hours || ' hours'
+FROM days
+WHERE interchange_hours < grid_hours
+UNION ALL
+SELECT day, 'EIA', 'fuel total off', 'fuel ' || fuel_mwh || ' vs demand + interchange ' || demand_plus_interchange
+FROM days
+WHERE fuel_hours = grid_hours
+  AND interchange_hours = grid_hours
+  AND ABS(fuel_mwh - demand_plus_interchange) > 0.005 * demand_plus_interchange;
+
+INSERT INTO clean.day_flags (day, source, problem, detail)
+WITH main AS (
+    SELECT hour_utc,
+           MAX(CASE WHEN fuel_type = 'NG'  THEN generation_mwh END) AS gas,
+           MAX(CASE WHEN fuel_type = 'SUN' THEN generation_mwh END) AS solar,
+           MAX(CASE WHEN fuel_type = 'WND' THEN generation_mwh END) AS wind
+    FROM clean.fuel_gen
+    GROUP BY hour_utc
+)
+SELECT g.day_central, 'EIA', 'copied day', COUNT(*) || ' hours same as the day before'
+FROM main AS t
+JOIN main AS y ON y.hour_utc = t.hour_utc - interval '24 hours'
+JOIN clean.grid_hourly AS g ON g.hour_utc = t.hour_utc
+WHERE t.gas = y.gas AND t.solar = y.solar AND t.wind = y.wind
+GROUP BY g.day_central
+HAVING COUNT(*) >= 20;
+
+INSERT INTO clean.day_flags (day, source, problem, detail)
+WITH all_days AS (
+    SELECT generate_series(MIN(day), MAX(day), interval '1 day')::date AS day
+    FROM raw.esr_daily
+),
+hours AS (
+    SELECT day,
+           COUNT(*) AS report_hours,
+           EXTRACT(epoch FROM ((day + 1)::timestamp AT TIME ZONE 'America/Chicago')
+                            - (day::timestamp AT TIME ZONE 'America/Chicago'))::int / 3600 AS day_hours
+    FROM raw.esr_hourly
+    GROUP BY day
+),
+capacity AS (
+    SELECT day,
+           installed_discharge_mw                             AS mw,
+           LAG(installed_discharge_mw) OVER (ORDER BY day)  AS before,
+           LEAD(installed_discharge_mw) OVER (ORDER BY day) AS after
+    FROM raw.esr_daily
+)
+SELECT a.day, 'ERCOT', 'report missing', NULL
+FROM all_days AS a
+LEFT JOIN raw.esr_daily AS e ON e.day = a.day
+WHERE e.day IS NULL
+UNION ALL
+SELECT day, 'ERCOT', 'hours short', report_hours || ' of ' || day_hours || ' hours'
+FROM hours
+WHERE report_hours < day_hours
+UNION ALL
+SELECT day, 'ERCOT', 'capacity typo', mw || ' MW, days around it ' || before || ' and ' || after
+FROM capacity
+WHERE ABS(mw - before) > 0.2 * before
+  AND ABS(mw - after) > 0.2 * after;
+
+INSERT INTO clean.day_flags (day, source, problem, detail)
+WITH ercot AS (
+    SELECT h.day,
+           ROUND(SUM(COALESCE(h.discharge_pct, 0) * d.installed_discharge_mw / 100
+                   - COALESCE(h.charge_pct, 0) * d.installed_charge_mw / 100))::int AS net_mwh
+    FROM raw.esr_hourly AS h
+    JOIN raw.esr_daily AS d ON d.day = h.day
+    GROUP BY h.day
+),
+eia AS (
+    SELECT g.day_central AS day, SUM(f.generation_mwh) AS net_mwh
+    FROM clean.fuel_gen AS f
+    JOIN clean.grid_hourly AS g ON g.hour_utc = f.hour_utc
+    WHERE f.fuel_type = 'BAT'
+    GROUP BY g.day_central
+)
+SELECT e.day, 'both', 'battery disagree', 'ERCOT ' || e.net_mwh || ' vs EIA ' || a.net_mwh || ' MWh'
+FROM ercot AS e
+JOIN eia AS a ON a.day = e.day
+WHERE ABS(e.net_mwh - a.net_mwh) > 500
+  AND e.day < (SELECT day FROM checked_until);
+
+-- ercot by default; eia where ercot is missing or off by more than 200 MW in an hour
+-- eia had charge (UES) and discharge (BAT) apart until 2025-12-15, one net BAT after
+-- ercot calls the spring-forward 1-2 AM hour 2 and folds the second fall-back 1 AM hour into 2
+CREATE TABLE clean.battery_hourly AS
+WITH grid AS (
+    SELECT hour_utc,
+           day_central,
+           CASE
+               WHEN hour_ending = 3 AND day_hours = 23 THEN 2
+               WHEN hour_ending = 1 AND day_hours = 25 AND hour_utc - hour_central = interval '6 hours' THEN 2
+               ELSE hour_ending
+           END AS hour_ending
+    FROM (
+        SELECT *,
+               EXTRACT(epoch FROM ((day_central + 1)::timestamp AT TIME ZONE 'America/Chicago')
+                                - (day_central::timestamp AT TIME ZONE 'America/Chicago'))::int / 3600 AS day_hours
+        FROM clean.grid_hourly
+    ) AS g
+),
+ercot AS (
+    SELECT h.day,
+           h.hour_ending,
+           ROUND(COALESCE(h.discharge_pct, 0) * d.installed_discharge_mw / 100)::int AS out_mw,
+           ROUND(COALESCE(h.charge_pct, 0) * d.installed_charge_mw / 100)::int    AS in_mw
+    FROM raw.esr_hourly AS h
+    JOIN raw.esr_daily AS d ON d.day = h.day
+),
+eia AS (
+    SELECT g.day_central AS day,
+           g.hour_ending,
+           SUM(CASE WHEN r.fueltype = 'BAT' THEN r.value::int END) AS bat,
+           SUM(CASE WHEN r.fueltype = 'UES' THEN r.value::int END) AS ues
+    FROM raw.fuel_gen AS r
+    JOIN grid AS g ON to_char(g.hour_utc, 'YYYY-MM-DD"T"HH24') = r.period
+    WHERE r.fueltype IN ('BAT', 'UES')
+      AND g.day_central NOT IN (SELECT day FROM clean.day_flags WHERE problem IN ('copied day', 'fuel mix missing'))
+    GROUP BY g.day_central, g.hour_ending
+),
+both_sources AS (
+    SELECT COALESCE(e.day, a.day)                 AS day,
+           COALESCE(e.hour_ending, a.hour_ending) AS hour_ending,
+           e.out_mw,
+           e.in_mw,
+           a.bat + COALESCE(a.ues, 0)             AS eia_net,
+           a.bat,
+           a.ues
+    FROM ercot AS e
+    FULL JOIN eia AS a ON a.day = e.day AND a.hour_ending = e.hour_ending
+),
+picked AS (
+    SELECT *,
+           CASE
+               WHEN out_mw IS NOT NULL AND (eia_net IS NULL OR ABS(out_mw - in_mw - eia_net) <= 200) THEN 'ercot'
+               WHEN ues IS NOT NULL THEN 'eia split'
+               ELSE 'eia net only'
+           END AS source
+    FROM both_sources
+    WHERE day >= (SELECT MIN(day) FROM raw.esr_daily)
+)
+-- the hour start is never ambiguous on clock change days, the end can be
+SELECT day,
+       hour_ending::smallint AS hour_ending,
+       (((day + (hour_ending - 1) * interval '1 hour') AT TIME ZONE 'America/Chicago') AT TIME ZONE 'UTC'
+           + interval '1 hour')::timestamp(0) AS hour_utc,
+       CASE source WHEN 'ercot' THEN out_mw WHEN 'eia split' THEN bat END AS discharge_mw,
+       CASE source WHEN 'ercot' THEN in_mw WHEN 'eia split' THEN -ues END AS charge_mw,
+       CASE source WHEN 'ercot' THEN out_mw - in_mw ELSE eia_net END     AS net_mw,
+       eia_net                                                           AS eia_net_mw,
+       source::varchar(12)                                               AS source
+FROM picked;
+
+ALTER TABLE clean.battery_hourly ADD PRIMARY KEY (day, hour_ending);
+ALTER TABLE clean.battery_hourly ADD UNIQUE (hour_utc);
