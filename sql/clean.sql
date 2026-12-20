@@ -1,7 +1,7 @@
 CREATE SCHEMA IF NOT EXISTS clean;
 
 DROP TABLE IF EXISTS clean.grid_hourly, clean.weather, clean.zone_demand, clean.fuel_gen, clean.events,
-    clean.day_flags, clean.battery_hourly;
+    clean.day_flags, clean.battery_hourly, clean.battery_daily;
 
 -- one row per hour, the four eia types side by side
 CREATE TABLE clean.grid_hourly AS
@@ -279,3 +279,46 @@ FROM picked;
 
 ALTER TABLE clean.battery_hourly ADD PRIMARY KEY (day, hour_ending);
 ALTER TABLE clean.battery_hourly ADD UNIQUE (hour_utc);
+
+-- capacity on a typo or missing day comes from the last good report before it
+CREATE TABLE clean.battery_daily AS
+WITH all_days AS (
+    SELECT generate_series(MIN(day), MAX(day), interval '1 day')::date AS day
+    FROM raw.esr_daily
+),
+good AS (
+    SELECT *
+    FROM raw.esr_daily
+    WHERE day NOT IN (SELECT day FROM clean.day_flags WHERE problem = 'capacity typo')
+),
+totals AS (
+    SELECT day,
+           SUM(discharge_mw)   AS discharge_mwh,
+           SUM(charge_mw)      AS charge_mwh,
+           SUM(net_mw)         AS net_mwh,
+           COUNT(*)            AS hours,
+           COUNT(discharge_mw) AS split_hours
+    FROM clean.battery_hourly
+    GROUP BY day
+)
+SELECT a.day,
+       c.installed_discharge_mw,
+       c.total_discharge_mw,
+       c.installed_charge_mw,
+       c.total_charge_mw,
+       (CASE WHEN c.day = a.day THEN 'report' ELSE 'day before' END)::varchar(10) AS capacity_source,
+       e.peak_load_mw,
+       e.peak_hour,
+       t.discharge_mwh,
+       t.charge_mwh,
+       t.net_mwh,
+       t.hours,
+       t.split_hours
+FROM all_days AS a
+CROSS JOIN LATERAL (
+    SELECT * FROM good WHERE good.day <= a.day ORDER BY good.day DESC LIMIT 1
+) AS c
+LEFT JOIN raw.esr_daily AS e ON e.day = a.day
+LEFT JOIN totals AS t ON t.day = a.day;
+
+ALTER TABLE clean.battery_daily ADD PRIMARY KEY (day);
