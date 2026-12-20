@@ -1,3 +1,5 @@
+from datetime import date
+
 import psycopg
 import pytest
 
@@ -115,3 +117,12 @@ def test_pick_start_keeps_types_up_to_the_limit():
     start, ignored = refresh.pick_start(rows, 30)
     assert start == "2026-11-13T05"
     assert ignored == []
+
+
+def test_flags_message_lists_day_and_problem():
+    flags = [(date(2026, 9, 3), "copied day"), (date(2026, 9, 3), "battery disagree")]
+    assert refresh.flags_message(flags) == "2026-09-03 copied day; 2026-09-03 battery disagree"
+
+
+def test_no_flags_no_message():
+    assert refresh.flags_message([]) is None

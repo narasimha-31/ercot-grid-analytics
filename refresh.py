@@ -259,6 +259,18 @@ def ignored_message(ignored):
     return "ignored " + ", ".join(ignored)
 
 
+def recent_flags(cursor):
+    sql = "SELECT day, problem FROM clean.day_flags"
+    sql += " WHERE day >= (SELECT MAX(day_central) FROM clean.grid_hourly) - 3 ORDER BY day, problem"
+    return cursor.execute(sql).fetchall()
+
+
+def flags_message(flags):
+    if len(flags) == 0:
+        return None
+    return "; ".join(f"{day} {problem}" for day, problem in flags)[:1000]
+
+
 def close_dead_runs(cursor):
     sql = "UPDATE ops.run_log SET status = 'dead_run', finished_utc = now() AT TIME ZONE 'utc', message = 'a dead run'"
     sql += " WHERE finished_utc IS NULL AND started_utc < now() AT TIME ZONE 'utc' - interval '1 hour'"
@@ -307,6 +319,10 @@ def main():
         run_sql_file(cursor, "sql/clean.sql")
         run_sql_file(cursor, "sql/checks.sql")
         missing_hours = count_missing_hours(cursor)
+        flags = recent_flags(cursor)
+        if flags:
+            results.append(("flags", len(flags), None, None, flags_message(flags)))
+            print("data flags:", flags_message(flags))
 
         for table, downloaded, rows_new, rows_changed, message in results:
             cursor.execute(
