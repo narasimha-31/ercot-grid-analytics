@@ -50,7 +50,7 @@ def days_to_fill(cursor):
     if cursor.execute("SELECT to_regclass('clean.day_flags')").fetchone()[0] is None:
         return []
     sql = "SELECT DISTINCT f.day FROM clean.day_flags AS f"
-    sql += " WHERE f.problem IN ('copied day', 'fuel mix missing') AND f.day <= current_date - 61"
+    sql += " WHERE f.problem IN ('copied day', 'fuel mix missing', 'charging taken twice') AND f.day <= current_date - 61"
     sql += " AND NOT EXISTS (SELECT 1 FROM raw.sced_fuel AS s WHERE s.day = f.day)"
     sql += " ORDER BY f.day LIMIT 2"
     return [row[0] for row in cursor.execute(sql).fetchall()]
@@ -64,6 +64,7 @@ def refresh_sced(cursor, settings, token):
         end = (day + timedelta(days=61)).isoformat() + "T00:00:00"
         path = "/archive/np3-965-er?postDatetimeFrom=" + start + "&postDatetimeTo=" + end
         listed = json.loads(esr.ercot_get(settings, token, path))["archives"]
+        listed = [a for a in listed if a.get("friendlyName") == "60_Day_SCED_Disclosure"]
         if not listed:
             continue
         data = esr.ercot_get(settings, token, "/archive/np3-965-er?download=" + str(listed[0]["docId"]))
