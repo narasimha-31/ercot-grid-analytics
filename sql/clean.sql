@@ -14,7 +14,7 @@ WITH hours AS (
     FROM raw.grid_hourly
     GROUP BY period
 ),
--- from 2024-11-06 to 2025-12-14 eia demand left out battery charging (UES), so add it back
+-- eia demand leaves out battery charging; UES here, ercot charging fills in below
 charging AS (
     SELECT (replace(period, 'T', ' ') || ':00')::timestamp(0) AS hour_utc, -value::int AS charging_mwh
     FROM raw.fuel_gen
@@ -330,6 +330,12 @@ FROM picked;
 
 ALTER TABLE clean.battery_hourly ADD PRIMARY KEY (day, hour_ending);
 ALTER TABLE clean.battery_hourly ADD UNIQUE (hour_utc);
+
+UPDATE clean.grid_hourly AS g
+SET demand_with_charging_mwh = g.demand_mwh + ROUND(b.charge_mw)::int
+FROM clean.battery_hourly AS b
+WHERE b.hour_utc = g.hour_utc
+  AND b.charge_mw IS NOT NULL;
 
 -- capacity on a typo or missing day comes from the last good report before it
 CREATE TABLE clean.battery_daily AS
