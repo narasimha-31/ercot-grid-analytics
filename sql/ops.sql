@@ -38,6 +38,16 @@ CREATE TABLE IF NOT EXISTS raw.esr_daily_stage (LIKE raw.esr_daily);
 CREATE TABLE IF NOT EXISTS raw.esr_hourly_stage (LIKE raw.esr_hourly);
 CREATE TABLE IF NOT EXISTS raw.esr_dispatch_stage (LIKE raw.esr_dispatch);
 
+CREATE TABLE IF NOT EXISTS raw.sced_fuel (
+    day            date,
+    hour_utc       timestamp(0),
+    fuel_type      varchar(5),
+    generation_mwh int,
+    PRIMARY KEY (hour_utc, fuel_type)
+);
+
+CREATE TABLE IF NOT EXISTS raw.sced_fuel_stage (LIKE raw.sced_fuel);
+
 CREATE TABLE IF NOT EXISTS ops.run_log (
     run_id          int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     started_utc     timestamp(0)  NOT NULL,

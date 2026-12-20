@@ -8,6 +8,7 @@ import psycopg
 from psycopg.conninfo import make_conninfo
 
 import esr
+import sced
 
 SETTING_NAMES = ["EIA_API_KEY", "DB_SERVER", "DB_NAME", "DB_USER", "DB_PASSWORD", "ERCOT_USERNAME", "ERCOT_PASSWORD", "ERCOT_KEY"]
 EIA_URL = "https://api.eia.gov/v2/electricity/rto/"
@@ -315,6 +316,15 @@ def main():
             except Exception as error:
                 battery_error = str(error)[:1000]
                 print("esr failed:", battery_error)
+            try:
+                with conn.transaction():
+                    days = sced.refresh_sced(cursor, settings, esr.get_token(settings))
+                if days:
+                    results.append(("sced_fuel", days, None, None, None))
+                print("sced fuel days", days)
+            except Exception as error:
+                battery_error = (battery_error or "") + "sced: " + str(error)[:900]
+                print("sced failed:", error)
 
         run_sql_file(cursor, "sql/clean.sql")
         run_sql_file(cursor, "sql/checks.sql")

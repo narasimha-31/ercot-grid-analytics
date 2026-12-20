@@ -63,7 +63,8 @@ ALTER TABLE clean.zone_demand ADD PRIMARY KEY (zone, hour_utc);
 CREATE TABLE clean.fuel_gen AS
 SELECT (replace(period, 'T', ' ') || ':00')::timestamp(0)                 AS hour_utc,
        (CASE WHEN fueltype = 'UES' THEN 'BAT' ELSE fueltype END)::varchar(5) AS fuel_type,
-       SUM(value::int)                                                    AS generation_mwh
+       SUM(value::int)                                                    AS generation_mwh,
+       'eia'::varchar(5)                                                  AS source
 FROM raw.fuel_gen
 GROUP BY 1, 2;
 
@@ -372,3 +373,22 @@ LEFT JOIN raw.esr_daily AS e ON e.day = a.day
 LEFT JOIN totals AS t ON t.day = a.day;
 
 ALTER TABLE clean.battery_daily ADD PRIMARY KEY (day);
+
+-- on days eia copied or lost its fuel mix, use ercot's plant output and the clean battery numbers
+CREATE TEMP TABLE replaced_hours ON COMMIT DROP AS
+SELECT g.hour_utc
+FROM clean.grid_hourly AS g
+WHERE g.day_central IN (SELECT day FROM clean.day_flags WHERE problem IN ('copied day', 'fuel mix missing'))
+  AND g.day_central IN (SELECT day FROM raw.sced_fuel);
+
+DELETE FROM clean.fuel_gen
+WHERE hour_utc IN (SELECT hour_utc FROM replaced_hours);
+
+INSERT INTO clean.fuel_gen (hour_utc, fuel_type, generation_mwh, source)
+SELECT hour_utc, fuel_type, generation_mwh, 'ercot'
+FROM raw.sced_fuel
+WHERE hour_utc IN (SELECT hour_utc FROM replaced_hours)
+UNION ALL
+SELECT hour_utc, 'BAT', net_mw, 'ercot'
+FROM clean.battery_hourly
+WHERE hour_utc IN (SELECT hour_utc FROM replaced_hours);
