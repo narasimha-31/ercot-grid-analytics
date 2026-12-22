@@ -16,3 +16,4 @@ data/raw/
 Thumbs.db
 .superpowers/
 .pytest_cache/
+forecast/
