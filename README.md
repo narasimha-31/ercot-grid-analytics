@@ -48,15 +48,16 @@ Battery capacity on the ERCOT grid went from 5,038 MW on December 5, 2023 to 22,
 
 - **Python** for downloads, retries and loading
 - **PostgreSQL on AWS** for storage, with the cleaning and checks written in **SQL**
-- **GitHub Actions** for the schedule and for 25 automated tests on every push
-- No AWS keys are stored. Each run signs in with a short-lived role, opens the database to its own address only and closes it when done.
+- Runs every hour on a small **AWS** server that reaches the database over a private network
+- **GitHub Actions** as a daily backup run and for 25 automated tests on every push
+- The backup run stores no AWS keys. It signs in with a short-lived role, opens the database to its own address only and closes it when done.
+- A database lock keeps two runs from writing at the same time.
 - If ERCOT's battery reports fail, the rest of the refresh still finishes and the failure is logged.
 
 The project started on SQL Server and was moved to PostgreSQL to run in the cloud.
 
 ## Limits
 
-- The refresh is scheduled every hour, but GitHub often delays or skips scheduled jobs. In late December 2026 it ran about 3 to 5 times a day. Late runs catch up on what was missed.
 - EIA publishes some data a day or more late, so this is a history, not a live feed.
 - ERCOT's day-ahead forecast is missing for 144 hours at the source. Those hours are left empty.
 
