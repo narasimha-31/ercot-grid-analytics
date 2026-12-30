@@ -284,6 +284,8 @@ def main():
     conn = connect(connection_string(settings))
     cursor = conn.cursor()
 
+    # one refresh at a time
+    cursor.execute("SELECT pg_advisory_lock(1)")
     run_sql_file(cursor, "sql/ops.sql")
     dead = close_dead_runs(cursor)
     conn.commit()
