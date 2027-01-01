@@ -66,14 +66,19 @@ These are average errors (MAPE), so lower is better. The next hour test covers M
 
 These are average misses in dollars per MWh. The price model starts from the published day-ahead price and adjusts it.
 
-What the forecasts do not do well:
+**For day-ahead bidding**, the two days ahead score is the one that counts, because bids are due at 10 AM the day before. There my model had 17% less error than ERCOT's forecast.
 
-- Price spikes. In hours above $75 at HB_NORTH, my model missed by about $66 and the day-ahead price by about $68.
-- The next day forecast is made around midnight, after the 10 AM deadline for day-ahead bids. For bidding, the two days ahead score is the one that counts.
+**Price spikes** are hard for everyone. In the 5% of hours above $75 at HB_NORTH, my model missed by about $66 and the day-ahead market by about $68.
 
-These are tests on past data. The live record started in late December 2026 and is still short. On some days ERCOT does better, and the dashboard shows those days too.
+These scores are from tests on past data. The dashboard has been scoring the forecasts live since late December 2026, including the days ERCOT does better. The forecast code is private.
 
-The forecast code is private and is not in this repository.
+## What I am working on next
+
+- **Retraining on this winter's data.** The current model has not learned from it yet. The new version has to beat the current one on days neither has seen before it replaces it.
+- **A better combined forecast.** One did better in both the 2025 and 2026 tests. It is now running live beside the current one before I switch.
+- **A forecast timed for the market.** One more run just before the 10 AM bid deadline, with the newest data of the morning.
+- **Spike risk.** A better forecast of the chance of a spike, not only the price, using signs of a tight grid such as low reserves and plant outages.
+- **A longer live record.** Monthly live scores, once there are enough days to be fair.
 
 ## One thing the data shows
 
@@ -93,8 +98,8 @@ The project started on SQL Server and was moved to PostgreSQL to run in the clou
 
 ## Limits
 
-- EIA publishes some data a day or more late, so the tables here are a history, not a live feed.
-- ERCOT's day-ahead forecast is missing for 144 hours at the source. Those hours are left empty.
+- EIA publishes some data a day or more late, so the tables here are a history. The dashboard reads ERCOT directly for live numbers.
+- ERCOT's day-ahead forecast is missing for 144 hours at the source, out of about 8 years. Those hours are left empty instead of guessed.
 
 For a live map of the grid, see [Howdy Texas](https://narasimha-31.github.io/howdy-texas).
 
