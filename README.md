@@ -4,7 +4,7 @@ A data pipeline that collects Texas power grid data, finds the mistakes in it, f
 
 It runs by itself in the cloud. On top of the clean data, my own models forecast Texas power demand and prices.
 
-**Live forecast dashboard:** https://d1p955x240cqbj.cloudfront.net
+**Live forecast dashboard:** https://d1p955x240cqbj.cloudfront.net (password needed, see the end of this page)
 
 ## Why it exists
 
@@ -104,3 +104,7 @@ For a live map of the grid, see [Howdy Texas](https://narasimha-31.github.io/how
 US Energy Information Administration, ERCOT public reports, and [Open-Meteo](https://open-meteo.com) weather data (CC BY 4.0).
 
 This is an independent project. ERCOT and EIA did not make it or approve it.
+
+## Dashboard access
+
+Contact narasimharoyal31@gmail.com for access to the forecast dashboard.
