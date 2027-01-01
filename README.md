@@ -2,7 +2,9 @@
 
 A data pipeline that collects Texas power grid data, finds the mistakes in it, fixes what can be fixed and keeps a clean hourly history from 2019 to today.
 
-It runs by itself in the cloud. The clean tables are ready for work on demand, fuel mix, batteries and weather.
+It runs by itself in the cloud. On top of the clean data, my own models forecast Texas power demand and prices.
+
+**Live forecast dashboard:** https://d1p955x240cqbj.cloudfront.net
 
 ## Why it exists
 
@@ -40,6 +42,40 @@ About 1.6 million hourly records as of December 29, 2026.
 
 In total, 43 days carry at least one flag. Problems that cannot be fixed stay flagged instead of hidden.
 
+## Forecasts
+
+The dashboard shows live ERCOT demand, prices and generation next to my forecasts. Demand is forecast every hour for the next 7 days. Prices are forecast three times a day for HB_NORTH and the four main load zones.
+
+I tested the demand models on 2026 after training them only on data up to the end of 2025. The tests use the weather forecasts that were available at the time, not the weather that happened.
+
+| Demand forecast, 2026 | My model | ERCOT | Average of both |
+|---|---|---|---|
+| Next hour | 0.64% | 0.85% | 0.65% |
+| Next day | 1.35% | 1.50% | 1.26% |
+| Two days ahead | 1.59% | 1.92% | 1.58% |
+
+These are average errors (MAPE), so lower is better. The next hour test covers March 26 to December 20. The other two cover January 1 to December 20.
+
+| Real-time price, 2025 | My model | Day-ahead market price |
+|---|---|---|
+| HB_NORTH | $9.68 | $11.16 |
+| Houston zone | $8.89 | $10.40 |
+| North zone | $10.11 | $11.61 |
+| South zone | $10.21 | $11.28 |
+| West zone | $14.68 | $15.89 |
+
+These are average misses in dollars per MWh. The price model starts from the published day-ahead price and adjusts it.
+
+What the forecasts do not do well:
+
+- Price spikes. In hours above $75 at HB_NORTH, my model missed by about $66 and the day-ahead price by about $68.
+- A full week ahead, ERCOT's demand forecast is better than mine (3.44% against 3.65%).
+- The next day forecast is made around midnight, after the 10 AM deadline for day-ahead bids. For bidding, the two days ahead score is the one that counts.
+
+These are tests on past data. The live record started in late December 2026 and is still short. On some days ERCOT does better, and the dashboard shows those days too.
+
+The forecast code is private and is not in this repository.
+
 ## One thing the data shows
 
 Battery capacity on the ERCOT grid went from 5,038 MW on December 5, 2023 to 22,696 MW on December 28, 2026, about 4.5 times as much in three years.
@@ -58,10 +94,10 @@ The project started on SQL Server and was moved to PostgreSQL to run in the clou
 
 ## Limits
 
-- EIA publishes some data a day or more late, so this is a history, not a live feed.
+- EIA publishes some data a day or more late, so the tables here are a history, not a live feed.
 - ERCOT's day-ahead forecast is missing for 144 hours at the source. Those hours are left empty.
 
-For a live view of the grid, see [Howdy Texas](https://narasimha-31.github.io/howdy-texas).
+For a live map of the grid, see [Howdy Texas](https://narasimha-31.github.io/howdy-texas).
 
 ## Sources
 
