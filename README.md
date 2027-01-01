@@ -44,7 +44,7 @@ In total, 43 days carry at least one flag. Problems that cannot be fixed stay fl
 
 ## Forecasts
 
-The dashboard shows live ERCOT demand, prices and generation next to my forecasts. Demand is forecast every hour for the next 7 days. Prices are forecast three times a day for HB_NORTH and the four main load zones.
+The dashboard shows live ERCOT demand, prices and generation next to my forecasts. Demand forecasts cover the next hour, the next day and two days ahead, and update every hour. Day-ahead forecasts of the real-time price cover HB_NORTH and the four main load zones.
 
 I tested the demand models on 2026 after training them only on data up to the end of 2025. The tests use the weather forecasts that were available at the time, not the weather that happened.
 
@@ -69,7 +69,6 @@ These are average misses in dollars per MWh. The price model starts from the pub
 What the forecasts do not do well:
 
 - Price spikes. In hours above $75 at HB_NORTH, my model missed by about $66 and the day-ahead price by about $68.
-- A full week ahead, ERCOT's demand forecast is better than mine (3.44% against 3.65%).
 - The next day forecast is made around midnight, after the 10 AM deadline for day-ahead bids. For bidding, the two days ahead score is the one that counts.
 
 These are tests on past data. The live record started in late December 2026 and is still short. On some days ERCOT does better, and the dashboard shows those days too.
