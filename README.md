@@ -46,6 +46,15 @@ In total, 43 days carry at least one flag. Problems that cannot be fixed stay fl
 
 The dashboard shows live ERCOT demand, prices and generation next to my forecasts. Demand forecasts cover the next hour, the next day and two days ahead, and update every hour. Day-ahead forecasts of the real-time price cover HB_NORTH and the four main load zones.
 
+Results on 2026, tested only on days the models had not seen:
+
+- **Next hour demand:** 24% less error than ERCOT's forecast.
+- **Two days ahead demand:** 17% less error than ERCOT's forecast. This is the one that counts for day-ahead bidding, because bids are due at 10 AM the day before.
+- **Next day demand:** 10% less error than ERCOT's forecast, and 16% less when the two are averaged.
+- **Next day prices:** 15.5% less error than the day-ahead market price, and better in every month and all five places.
+
+### Demand
+
 I tested the demand models on 2026 after training them only on data up to the end of 2025. The tests use the weather forecasts that were available at the time, not the weather that happened.
 
 | Demand forecast, 2026 | My model | ERCOT | Average of both |
@@ -56,28 +65,28 @@ I tested the demand models on 2026 after training them only on data up to the en
 
 These are average errors (MAPE), so lower is better. The next hour test covers March 26 to December 20. The other two cover January 1 to December 20.
 
-| Real-time price, 2025 | My model | Day-ahead market price |
-|---|---|---|
-| HB_NORTH | $9.68 | $11.16 |
-| Houston zone | $8.89 | $10.40 |
-| North zone | $10.11 | $11.61 |
-| South zone | $10.21 | $11.28 |
-| West zone | $14.68 | $15.89 |
+### Prices
 
-These are average misses in dollars per MWh. The price model starts from the published day-ahead price and adjusts it.
+| Real-time price, 2026 | My new model | Day-ahead market price | Less error |
+|---|---|---|---|
+| HB_NORTH | $10.30 | $12.46 | 17% |
+| Houston zone | $9.43 | $11.30 | 17% |
+| North zone | $11.22 | $13.42 | 16% |
+| South zone | $10.58 | $11.99 | 12% |
+| West zone | $12.58 | $14.92 | 16% |
 
-**For day-ahead bidding**, the two days ahead score is the one that counts, because bids are due at 10 AM the day before. There my model had 17% less error than ERCOT's forecast.
+These are average misses in dollars per MWh, from January 1 to December 20. Each forecast used only data from before that day. The price model starts from the published day-ahead price and adjusts it. It was closer than the day-ahead price on 240 of 354 days. The gain is largest in January's winter storm and holds without January too, at 7.6%.
 
-**Price spikes** are hard for everyone. In the 5% of hours above $75 at HB_NORTH, my model missed by about $66 and the day-ahead market by about $68.
+The new price model now runs live beside the one on the dashboard.
 
-These scores are from tests on past data. The dashboard has been scoring the forecasts live since late December 2026, including the days ERCOT does better. The forecast code is private.
+These scores are from tests on past data. The dashboard has been scoring its forecasts live since late December 2026. The forecast code is private.
 
 ## What I am working on next
 
-- **Retraining on this winter's data.** The current model has not learned from it yet. The new version has to beat the current one on days neither has seen before it replaces it.
+- **Retraining on this winter's data.** A new version goes live only after it beats the current one on days neither has seen.
 - **A better combined forecast.** One did better in both the 2025 and 2026 tests. It is now running live beside the current one before I switch.
 - **A forecast timed for the market.** One more run just before the 10 AM bid deadline, with the newest data of the morning.
-- **Spike risk.** A better forecast of the chance of a spike, not only the price, using signs of a tight grid such as low reserves and plant outages.
+- **Spike warnings.** An update every hour for the next three hours, with a warning when prices may pass $100 or $200. It is running privately now.
 - **A longer live record.** Monthly live scores, once there are enough days to be fair.
 
 ## One thing the data shows
@@ -96,7 +105,7 @@ Battery capacity on the ERCOT grid went from 5,038 MW on December 5, 2023 to 22,
 
 The project started on SQL Server and was moved to PostgreSQL to run in the cloud.
 
-## Limits
+## Good to know
 
 - EIA publishes some data a day or more late, so the tables here are a history. The dashboard reads ERCOT directly for live numbers.
 - ERCOT's day-ahead forecast is missing for 144 hours at the source, out of about 8 years. Those hours are left empty instead of guessed.
